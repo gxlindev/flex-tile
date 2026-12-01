@@ -1,5 +1,6 @@
 #include "core/DesktopManager.h"
 #include "graphics/GraphicsContext.h"
+#include "shell/IconCache.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
@@ -70,6 +71,7 @@ bool DesktopManager::Initialize(ConfigLoadStatus loadStatus) {
         }
     });
 
+    IconCache::Instance().Start();
     CreateTileWindows();
     UpdateGlobalHotkey();
 
@@ -100,6 +102,7 @@ void DesktopManager::Shutdown() {
     configManager_.FlushPendingSave();
 
     tiles_.clear();
+    IconCache::Instance().Shutdown();
     RemoveTrayIcon();
 
     if (msgHwnd_ != nullptr) {
@@ -259,8 +262,12 @@ void DesktopManager::CreateTileWindows() {
     for (const auto& box : cfg.boxes) {
         auto tile = std::make_unique<TileWindow>(
             box,
+            cfg.global,
             [this](const std::string& boxId, int dpX, int dpY) {
                 configManager_.UpdateBoxPosition(boxId, dpX, dpY);
+            },
+            [this](const std::string& boxId, const std::string& itemId) {
+                configManager_.RemoveTileItem(boxId, itemId);
             });
         if (tile->Create(hInstance_)) {
             tiles_.push_back(std::move(tile));

@@ -19,8 +19,8 @@ struct TileItemConfig {
 struct TileBoxConfig {
     std::string id;
     std::string name;
-    std::string shape = "line";      // M1: "line" or "1x1"
-    std::string material = "glass";  // M1: "glass", "solid", "ghost"
+    std::string shape = "line";      // "line", "1x1", "2x1", "2x2"
+    std::string material = "glass";  // "glass", "solid", "ghost"
     std::string monitorId = "DISPLAY1";
     int x = 60;
     int y = 100;
@@ -30,7 +30,9 @@ struct TileBoxConfig {
     std::string accentColor = "#60A5FA";
     std::string borderColor = "#FFFFFF";
     double borderWidth = 1.0;
+    double gridBorderAlpha = 0.08;
     int borderRadius = 99;
+    int iconRadius = 10;
     int dotSize = 8;
     std::string fontFamily = "Segoe UI";
     int fontSize = 13;
@@ -41,7 +43,10 @@ struct TileBoxConfig {
 struct GlobalConfig {
     bool enableGlobalHotkey = true;
     std::string hotkey = "Ctrl+Alt+T";
-    std::string triggerMode = "click";
+    std::string triggerMode = "click";   // "click" or "hover"
+    int animDurationMs = 260;
+    std::string animEasing = "easeOut";  // "easeOut", "spring", "linear"
+    int hoverDelayMs = 220;
     bool lockPosition = false;
 };
 

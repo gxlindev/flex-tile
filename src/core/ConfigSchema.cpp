@@ -37,6 +37,9 @@ AppConfig ConfigSchema::CreateDefault() {
     cfg.global.enableGlobalHotkey = true;
     cfg.global.hotkey = "Ctrl+Alt+T";
     cfg.global.triggerMode = "click";
+    cfg.global.animDurationMs = 260;
+    cfg.global.animEasing = "easeOut";
+    cfg.global.hoverDelayMs = 220;
     cfg.global.lockPosition = false;
 
     TileBoxConfig lineBox;
@@ -46,13 +49,15 @@ AppConfig ConfigSchema::CreateDefault() {
     lineBox.material = "glass";
     lineBox.monitorId = "DISPLAY1";
     lineBox.x = 60;
-    lineBox.y = 100;
+    lineBox.y = 80;
     lineBox.borderRadius = 99;
     lineBox.dotSize = 8;
     lineBox.items = {
-        {"item_1", "Antigravity", "C:\\Tools\\Antigravity\\antigravity.exe", "", ""},
-        {"item_2", "Terminal", "wt.exe", "", ""},
-        {"item_3", "VS Code", "code.exe", "", ""}
+        {"item_1", "记事本", "notepad.exe", "", ""},
+        {"item_2", "终端", "cmd.exe", "", ""},
+        {"item_3", "计算器", "calc.exe", "", ""},
+        {"item_4", "资源管理器", "explorer.exe", "", ""},
+        {"item_5", "无效路径测试", "C:\\NonExistent\\missing_app.exe", "", ""}
     };
 
     TileBoxConfig oneByOneBox;
@@ -62,18 +67,53 @@ AppConfig ConfigSchema::CreateDefault() {
     oneByOneBox.material = "glass";
     oneByOneBox.monitorId = "DISPLAY1";
     oneByOneBox.x = 60;
-    oneByOneBox.y = 160;
+    oneByOneBox.y = 145;
     oneByOneBox.borderRadius = 18;
     oneByOneBox.accentColor = "#34D399";
     oneByOneBox.items = {
-        {"item_4", "Notepad", "notepad.exe", "", ""},
-        {"item_5", "Calc", "calc.exe", "", ""},
-        {"item_6", "Explorer", "explorer.exe", "", ""},
-        {"item_7", "Cmd", "cmd.exe", "", ""}
+        {"item_6", "记事本", "notepad.exe", "", ""},
+        {"item_7", "计算器", "calc.exe", "", ""},
+        {"item_8", "画图", "mspaint.exe", "", ""},
+        {"item_9", "写字板", "write.exe", "", ""}
+    };
+
+    TileBoxConfig twoByOneBox;
+    twoByOneBox.id = "box_2x1";
+    twoByOneBox.name = "快捷启动";
+    twoByOneBox.shape = "2x1";
+    twoByOneBox.material = "solid";
+    twoByOneBox.monitorId = "DISPLAY1";
+    twoByOneBox.x = 60;
+    twoByOneBox.y = 250;
+    twoByOneBox.borderRadius = 16;
+    twoByOneBox.accentColor = "#A78BFA";
+    twoByOneBox.items = {
+        {"item_10", "记事本", "notepad.exe", "", ""},
+        {"item_11", "计算器", "calc.exe", "", ""},
+        {"item_12", "命令提示符", "cmd.exe", "", ""}
+    };
+
+    TileBoxConfig twoByTwoBox;
+    twoByTwoBox.id = "box_2x2";
+    twoByTwoBox.name = "系统面板";
+    twoByTwoBox.shape = "2x2";
+    twoByTwoBox.material = "ghost";
+    twoByTwoBox.monitorId = "DISPLAY1";
+    twoByTwoBox.x = 60;
+    twoByTwoBox.y = 350;
+    twoByTwoBox.borderRadius = 20;
+    twoByTwoBox.accentColor = "#F59E0B";
+    twoByTwoBox.items = {
+        {"item_13", "记事本", "notepad.exe", "", ""},
+        {"item_14", "计算器", "calc.exe", "", ""},
+        {"item_15", "资源管理器", "explorer.exe", "", ""},
+        {"item_16", "画图", "mspaint.exe", "", ""}
     };
 
     cfg.boxes.push_back(std::move(lineBox));
     cfg.boxes.push_back(std::move(oneByOneBox));
+    cfg.boxes.push_back(std::move(twoByOneBox));
+    cfg.boxes.push_back(std::move(twoByTwoBox));
     return cfg;
 }
 
@@ -101,6 +141,9 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
         cfg.global.enableGlobalHotkey = g.value("enableGlobalHotkey", true);
         cfg.global.hotkey = g.value("hotkey", "Ctrl+Alt+T");
         cfg.global.triggerMode = g.value("triggerMode", "click");
+        cfg.global.animDurationMs = std::clamp(g.value("animDurationMs", 260), 0, 2000);
+        cfg.global.animEasing = g.value("animEasing", "easeOut");
+        cfg.global.hoverDelayMs = std::clamp(g.value("hoverDelayMs", 220), 0, 2000);
         cfg.global.lockPosition = g.value("lockPosition", false);
     }
 
@@ -133,7 +176,9 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
             box.accentColor = b.value("accentColor", "#60A5FA");
             box.borderColor = b.value("borderColor", "#FFFFFF");
             box.borderWidth = std::clamp(b.value("borderWidth", 1.0), 0.0, 4.0);
+            box.gridBorderAlpha = std::clamp(b.value("gridBorderAlpha", 0.08), 0.0, 1.0);
             box.borderRadius = std::clamp(b.value("borderRadius", (box.shape == "line" ? 99 : 18)), 0, 99);
+            box.iconRadius = std::clamp(b.value("iconRadius", 10), 0, 24);
             box.dotSize = std::clamp(b.value("dotSize", 8), 4, 20);
             box.fontFamily = b.value("fontFamily", "Segoe UI");
             box.fontSize = std::clamp(b.value("fontSize", 13), 8, 32);
@@ -168,6 +213,9 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
     g["enableGlobalHotkey"] = config.global.enableGlobalHotkey;
     g["hotkey"] = config.global.hotkey;
     g["triggerMode"] = config.global.triggerMode;
+    g["animDurationMs"] = config.global.animDurationMs;
+    g["animEasing"] = config.global.animEasing;
+    g["hoverDelayMs"] = config.global.hoverDelayMs;
     g["lockPosition"] = config.global.lockPosition;
     root["global"] = std::move(g);
 
@@ -187,7 +235,9 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["accentColor"] = b.accentColor;
         jb["borderColor"] = b.borderColor;
         jb["borderWidth"] = b.borderWidth;
+        jb["gridBorderAlpha"] = b.gridBorderAlpha;
         jb["borderRadius"] = b.borderRadius;
+        jb["iconRadius"] = b.iconRadius;
         jb["dotSize"] = b.dotSize;
         jb["fontFamily"] = b.fontFamily;
         jb["fontSize"] = b.fontSize;

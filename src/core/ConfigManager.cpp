@@ -299,6 +299,32 @@ void ConfigManager::UpdateBoxPosition(const std::string& boxId, int x, int y) {
     RequestSave();
 }
 
+void ConfigManager::RemoveTileItem(const std::string& boxId, const std::string& itemId) {
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                auto& items = box.items;
+                for (auto it = items.begin(); it != items.end(); ++it) {
+                    if (it->id == itemId) {
+                        items.erase(it);
+                        dirty_ = true;
+                        removed = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (removed) {
+        Logger::Info(L"Removed tile item from config (disk file untouched): " +
+                     PathUtils::Utf8ToWide(itemId));
+        RequestSave();
+    }
+}
+
 void ConfigManager::SetEnableGlobalHotkey(bool enabled) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

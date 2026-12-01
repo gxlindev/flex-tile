@@ -33,6 +33,7 @@ public:
 
     AppConfig GetConfigCopy() const;
     void UpdateBoxPosition(const std::string& boxId, int x, int y);
+    void RemoveTileItem(const std::string& boxId, const std::string& itemId);
     void SetEnableGlobalHotkey(bool enabled);
 
     void SetDebounceHostWindow(HWND hwnd, UINT_PTR timerId);
