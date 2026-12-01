@@ -31,7 +31,10 @@ constexpr int kSnapThresholdDp = 8;
 enum ItemMenuCmd : UINT {
     kCmdOpenLocation = 2001,
     kCmdRenameItem = 2002,
-    kCmdRemoveFromTile = 2003
+    kCmdRemoveFromTile = 2003,
+    kCmdCustomizeBox = 2010,
+    kCmdNewBox = 2011,
+    kCmdRemoveBox = 2012
 };
 
 struct RenameDlgState {
@@ -101,6 +104,22 @@ TileWindow::~TileWindow() {
 
 void TileWindow::UpdateGlobalConfig(const GlobalConfig& globalConfig) {
     globalConfig_ = globalConfig;
+}
+
+void TileWindow::UpdateBoxConfig(const TileBoxConfig& boxConfig) {
+    bool shapeChanged = (config_.shape != boxConfig.shape);
+    config_ = boxConfig;
+    if (hwnd_ != nullptr) {
+        if (shapeChanged && !expanded_) {
+            float w = 0.0f, h = 0.0f;
+            GetCurrentSizeDp(w, h);
+            int pw = DpToPx(static_cast<int>(std::round(w)));
+            int ph = DpToPx(static_cast<int>(std::round(h)));
+            ::SetWindowPos(hwnd_, nullptr, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+        }
+        Render();
+    }
 }
 
 void TileWindow::GetCollapsedSizeDp(int& outWidthDp, int& outHeightDp) const {
@@ -1126,6 +1145,29 @@ bool TileWindow::PromptRenameDialog(HWND owner, const std::wstring& currentTitle
     return false;
 }
 
+void TileWindow::ShowBoxContextMenu(POINT screenPt) {
+    UniqueMenu menu(::CreatePopupMenu());
+    if (!menu) return;
+
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdCustomizeBox, L"自定义此盒子外观与设置");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdNewBox, L"新建磁贴盒子");
+    ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdRemoveBox, L"移除此磁贴盒子");
+
+    inContextMenu_ = true;
+    UINT cmd = ::TrackPopupMenu(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                                screenPt.x, screenPt.y, 0, hwnd_, nullptr);
+    inContextMenu_ = false;
+
+    if (cmd == kCmdCustomizeBox && callbacks_.onOpenSettings) {
+        callbacks_.onOpenSettings(config_.id);
+    } else if (cmd == kCmdNewBox && callbacks_.onNewBox) {
+        callbacks_.onNewBox();
+    } else if (cmd == kCmdRemoveBox && callbacks_.onRemoveBox) {
+        callbacks_.onRemoveBox(config_.id);
+    }
+}
+
 void TileWindow::ShowItemContextMenu(int itemIndex, POINT screenPt) {
     if (itemIndex < 0 || itemIndex >= static_cast<int>(config_.items.size())) return;
 
@@ -1434,14 +1476,18 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
 
         case WM_RBUTTONUP: {
+            POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+            ::ClientToScreen(hwnd_, &pt);
             if (expanded_) {
                 bool isClose = false;
                 int hitIdx = HitTestItem(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), isClose);
                 if (hitIdx >= 0) {
-                    POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-                    ::ClientToScreen(hwnd_, &pt);
                     ShowItemContextMenu(hitIdx, pt);
+                } else {
+                    ShowBoxContextMenu(pt);
                 }
+            } else {
+                ShowBoxContextMenu(pt);
             }
             return 0;
         }

@@ -21,6 +21,7 @@ add_executable(flex-tile WIN32
     src/shell/ShellHelper.cpp
     src/shell/IconCache.cpp
     src/ui/TileWindow.cpp
+    src/ui/SettingsDialog.cpp
     app.manifest
 )
 

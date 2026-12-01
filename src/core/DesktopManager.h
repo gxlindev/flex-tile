@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/ConfigManager.h"
+#include "ui/SettingsDialog.h"
 #include "ui/TileWindow.h"
 #include "utils/RaiiWrappers.h"
 
@@ -47,6 +48,10 @@ private:
     void ToggleAllTilesVisibility();
     void ShowAllTiles();
     void CreateTileWindows();
+    std::unique_ptr<TileWindow> CreateSingleTileWindow(const TileBoxConfig& box, const GlobalConfig& globalCfg);
+    void OpenSettingsDialog(const std::string& selectBoxId = "");
+    void CreateNewBoxFromMenu();
+    void RemoveBoxFromMenu(const std::string& boxId);
 
     HINSTANCE hInstance_ = nullptr;
     ConfigManager& configManager_;
@@ -60,6 +65,7 @@ private:
 
     UniqueWinEventHook winEventHook_;
     std::vector<std::unique_ptr<TileWindow>> tiles_;
+    std::unique_ptr<SettingsDialog> settingsDialog_;
 
     static DesktopManager* s_instance_;
 };

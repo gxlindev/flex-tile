@@ -284,6 +284,86 @@ AppConfig ConfigManager::GetConfigCopy() const {
     return config_;
 }
 
+void ConfigManager::UpdateGlobalConfig(const GlobalConfig& global) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        config_.global = global;
+        dirty_ = true;
+    }
+    RequestSave();
+}
+
+void ConfigManager::UpdateBoxConfig(const TileBoxConfig& box) {
+    bool found = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& existing : config_.boxes) {
+            if (existing.id == box.id) {
+                existing = box;
+                dirty_ = true;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (found) {
+        RequestSave();
+    }
+}
+
+void ConfigManager::AddBox(const TileBoxConfig& box) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        config_.boxes.push_back(box);
+        dirty_ = true;
+    }
+    RequestSave();
+}
+
+void ConfigManager::RemoveBox(const std::string& boxId) {
+    bool removed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = config_.boxes.begin(); it != config_.boxes.end(); ++it) {
+            if (it->id == boxId) {
+                config_.boxes.erase(it);
+                dirty_ = true;
+                removed = true;
+                break;
+            }
+        }
+    }
+    if (removed) {
+        Logger::Info(L"Removed tile box from config (disk files untouched): " + PathUtils::Utf8ToWide(boxId));
+        RequestSave();
+    }
+}
+
+void ConfigManager::ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            box.material = sourceStyle.material;
+            box.bgColor = sourceStyle.bgColor;
+            box.bgAlpha = sourceStyle.bgAlpha;
+            box.textColor = sourceStyle.textColor;
+            box.accentColor = sourceStyle.accentColor;
+            box.borderColor = sourceStyle.borderColor;
+            box.borderWidth = sourceStyle.borderWidth;
+            box.gridBorderAlpha = sourceStyle.gridBorderAlpha;
+            box.borderRadius = sourceStyle.borderRadius;
+            box.iconRadius = sourceStyle.iconRadius;
+            box.dotSize = sourceStyle.dotSize;
+            box.fontFamily = sourceStyle.fontFamily;
+            box.fontSize = sourceStyle.fontSize;
+            box.fontWeight = sourceStyle.fontWeight;
+        }
+        dirty_ = true;
+    }
+    Logger::Info(L"Applied style to all tile boxes");
+    RequestSave();
+}
+
 void ConfigManager::UpdateBoxPosition(const std::string& boxId, int x, int y) {
     {
         std::lock_guard<std::mutex> lock(mutex_);

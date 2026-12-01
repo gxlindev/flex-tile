@@ -25,6 +25,9 @@ struct TileCallbacks {
     std::function<void(const std::string& boxId, int fromIndex, int toIndex)> onReorderItem;
     std::function<void(const std::string& boxId, const std::string& itemId, const std::string& newTitle)> onRenameItem;
     std::function<void(const std::string& boxId, const std::string& itemId)> onRemoveItem;
+    std::function<void(const std::string& boxId)> onOpenSettings;
+    std::function<void()> onNewBox;
+    std::function<void(const std::string& boxId)> onRemoveBox;
     std::function<std::vector<RECT>(const std::string& excludeBoxId)> getOtherTileRects;
     std::function<void(const std::wstring& title, const std::wstring& message)> onNotifyWarning;
 };
@@ -47,6 +50,7 @@ public:
     void SendToDesktopBottom();
     void RebuildRenderResources();
     void UpdateGlobalConfig(const GlobalConfig& globalConfig);
+    void UpdateBoxConfig(const TileBoxConfig& boxConfig);
     void RelocateToValidMonitor();
 
     HWND GetHwnd() const { return hwnd_; }
@@ -104,6 +108,7 @@ private:
     int HitTestItem(int pxX, int pxY, bool& outIsCloseBtn) const;
     int ComputeInsertIndex(int pxX, int pxY) const;
     void ShowItemContextMenu(int itemIndex, POINT screenPt);
+    void ShowBoxContextMenu(POINT screenPt);
     void LaunchItemAt(int itemIndex);
     void OnFilesDropped(const std::vector<std::wstring>& paths, bool truncated);
 

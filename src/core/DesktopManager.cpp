@@ -16,6 +16,7 @@ constexpr wchar_t kMsgWindowClass[] = L"flextile_MessageWindow";
 enum TrayMenuCmd : UINT {
     kCmdToggleTiles = 1001,
     kCmdToggleHotkey = 1002,
+    kCmdOpenSettings = 1005,
     kCmdOpenDataDir = 1003,
     kCmdExit = 1004
 };
@@ -102,6 +103,11 @@ void DesktopManager::Shutdown() {
     }
 
     configManager_.FlushPendingSave();
+
+    if (settingsDialog_) {
+        settingsDialog_->Destroy();
+        settingsDialog_.reset();
+    }
 
     tiles_.clear();
     IconCache::Instance().Shutdown();
@@ -190,6 +196,7 @@ void DesktopManager::ShowTrayContextMenu() {
     if (!menu) return;
 
     AppConfig cfg = configManager_.GetConfigCopy();
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenSettings, L"管理磁贴设置...");
     ::AppendMenuW(menu.get(), MF_STRING, kCmdToggleTiles,
                   tilesVisible_ ? L"隐藏所有磁贴" : L"显示所有磁贴");
     ::AppendMenuW(menu.get(),
@@ -258,46 +265,161 @@ void DesktopManager::ShowAllTiles() {
     }
 }
 
+std::unique_ptr<TileWindow> DesktopManager::CreateSingleTileWindow(const TileBoxConfig& box, const GlobalConfig& globalCfg) {
+    TileCallbacks cbs;
+    cbs.onPlacementChanged = [this](const std::string& boxId, const std::string& monId, int dpX, int dpY) {
+        configManager_.UpdateBoxPlacement(boxId, monId, dpX, dpY);
+    };
+    cbs.onAddItems = [this](const std::string& boxId, const std::vector<TileItemConfig>& added) {
+        configManager_.AddTileItems(boxId, added);
+    };
+    cbs.onReorderItem = [this](const std::string& boxId, int fromIdx, int toIdx) {
+        configManager_.ReorderTileItem(boxId, fromIdx, toIdx);
+    };
+    cbs.onRenameItem = [this](const std::string& boxId, const std::string& itemId, const std::string& newTitle) {
+        configManager_.RenameTileItem(boxId, itemId, newTitle);
+    };
+    cbs.onRemoveItem = [this](const std::string& boxId, const std::string& itemId) {
+        configManager_.RemoveTileItem(boxId, itemId);
+    };
+    cbs.onOpenSettings = [this](const std::string& boxId) {
+        OpenSettingsDialog(boxId);
+    };
+    cbs.onNewBox = [this]() {
+        CreateNewBoxFromMenu();
+    };
+    cbs.onRemoveBox = [this](const std::string& boxId) {
+        RemoveBoxFromMenu(boxId);
+    };
+    cbs.getOtherTileRects = [this](const std::string& excludeBoxId) {
+        std::vector<RECT> rects;
+        for (const auto& t : tiles_) {
+            if (t && t->IsVisible() && t->GetId() != excludeBoxId && t->GetHwnd() != nullptr) {
+                RECT rc{};
+                if (::GetWindowRect(t->GetHwnd(), &rc)) {
+                    rects.push_back(rc);
+                }
+            }
+        }
+        return rects;
+    };
+    cbs.onNotifyWarning = [this](const std::wstring& title, const std::wstring& message) {
+        ShowTrayBalloon(title.c_str(), message.c_str(), NIIF_WARNING);
+    };
+
+    auto tile = std::make_unique<TileWindow>(box, globalCfg, std::move(cbs));
+    if (tile->Create(hInstance_)) {
+        return tile;
+    }
+    return nullptr;
+}
+
 void DesktopManager::CreateTileWindows() {
     tiles_.clear();
     AppConfig cfg = configManager_.GetConfigCopy();
     for (const auto& box : cfg.boxes) {
-        TileCallbacks cbs;
-        cbs.onPlacementChanged = [this](const std::string& boxId, const std::string& monId, int dpX, int dpY) {
-            configManager_.UpdateBoxPlacement(boxId, monId, dpX, dpY);
-        };
-        cbs.onAddItems = [this](const std::string& boxId, const std::vector<TileItemConfig>& added) {
-            configManager_.AddTileItems(boxId, added);
-        };
-        cbs.onReorderItem = [this](const std::string& boxId, int fromIdx, int toIdx) {
-            configManager_.ReorderTileItem(boxId, fromIdx, toIdx);
-        };
-        cbs.onRenameItem = [this](const std::string& boxId, const std::string& itemId, const std::string& newTitle) {
-            configManager_.RenameTileItem(boxId, itemId, newTitle);
-        };
-        cbs.onRemoveItem = [this](const std::string& boxId, const std::string& itemId) {
-            configManager_.RemoveTileItem(boxId, itemId);
-        };
-        cbs.getOtherTileRects = [this](const std::string& excludeBoxId) {
-            std::vector<RECT> rects;
-            for (const auto& t : tiles_) {
-                if (t && t->IsVisible() && t->GetId() != excludeBoxId && t->GetHwnd() != nullptr) {
-                    RECT rc{};
-                    if (::GetWindowRect(t->GetHwnd(), &rc)) {
-                        rects.push_back(rc);
-                    }
-                }
-            }
-            return rects;
-        };
-        cbs.onNotifyWarning = [this](const std::wstring& title, const std::wstring& message) {
-            ShowTrayBalloon(title.c_str(), message.c_str(), NIIF_WARNING);
-        };
-
-        auto tile = std::make_unique<TileWindow>(box, cfg.global, std::move(cbs));
-        if (tile->Create(hInstance_)) {
+        auto tile = CreateSingleTileWindow(box, cfg.global);
+        if (tile) {
             tiles_.push_back(std::move(tile));
         }
+    }
+}
+
+void DesktopManager::OpenSettingsDialog(const std::string& selectBoxId) {
+    if (settingsDialog_ && settingsDialog_->IsOpen()) {
+        if (!selectBoxId.empty()) {
+            settingsDialog_->SelectBox(selectBoxId);
+        }
+        settingsDialog_->BringToFront();
+        return;
+    }
+
+    SettingsCallbacks cbs;
+    cbs.onGlobalChanged = [this](const GlobalConfig& global, bool hotkeyChanged) {
+        for (auto& t : tiles_) {
+            if (t) t->UpdateGlobalConfig(global);
+        }
+        if (hotkeyChanged) {
+            UpdateGlobalHotkey();
+        }
+    };
+    cbs.onBoxUpdated = [this](const TileBoxConfig& box) {
+        for (auto& t : tiles_) {
+            if (t && t->GetId() == box.id) {
+                t->UpdateBoxConfig(box);
+                break;
+            }
+        }
+    };
+    cbs.onBoxCreated = [this](const TileBoxConfig& newBox) {
+        AppConfig cfg = configManager_.GetConfigCopy();
+        auto tile = CreateSingleTileWindow(newBox, cfg.global);
+        if (tile) {
+            tiles_.push_back(std::move(tile));
+        }
+    };
+    cbs.onBoxRemoved = [this](const std::string& boxId) {
+        for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
+            if (*it && (*it)->GetId() == boxId) {
+                (*it)->Destroy();
+                tiles_.erase(it);
+                break;
+            }
+        }
+    };
+    cbs.onApplyStyleToAll = [this](const TileBoxConfig& /*styleSource*/) {
+        AppConfig cfg = configManager_.GetConfigCopy();
+        for (const auto& box : cfg.boxes) {
+            for (auto& t : tiles_) {
+                if (t && t->GetId() == box.id) {
+                    t->UpdateBoxConfig(box);
+                    break;
+                }
+            }
+        }
+    };
+    cbs.onClosed = [this]() {
+        // Postpone reset safely; window is already destroyed in WM_DESTROY
+        Logger::Info(L"SettingsDialog closed callback invoked");
+    };
+
+    settingsDialog_ = std::make_unique<SettingsDialog>(configManager_, std::move(cbs));
+    settingsDialog_->Create(hInstance_, selectBoxId);
+}
+
+void DesktopManager::CreateNewBoxFromMenu() {
+    AppConfig cfg = configManager_.GetConfigCopy();
+    TileBoxConfig nb;
+    nb.id = "box_" + std::to_string(::GetTickCount64());
+    nb.name = "新磁贴盒子";
+    nb.x = 140;
+    nb.y = 140;
+    configManager_.AddBox(nb);
+    auto tile = CreateSingleTileWindow(nb, cfg.global);
+    if (tile) {
+        tiles_.push_back(std::move(tile));
+    }
+    if (settingsDialog_ && settingsDialog_->IsOpen()) {
+        settingsDialog_->SelectBox(nb.id);
+    }
+}
+
+void DesktopManager::RemoveBoxFromMenu(const std::string& boxId) {
+    AppConfig cfg = configManager_.GetConfigCopy();
+    if (cfg.boxes.size() <= 1) {
+        ShowTrayBalloon(L"flex-tile 提示", L"至少需要保留一个磁贴盒子。", NIIF_INFO);
+        return;
+    }
+    configManager_.RemoveBox(boxId);
+    for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
+        if (*it && (*it)->GetId() == boxId) {
+            (*it)->Destroy();
+            tiles_.erase(it);
+            break;
+        }
+    }
+    if (settingsDialog_ && settingsDialog_->IsOpen()) {
+        settingsDialog_->SelectBox("");
     }
 }
 
@@ -342,6 +464,9 @@ LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == activateInstanceMsg_ && activateInstanceMsg_ != 0) {
         Logger::Info(L"Received single-instance activation message; showing all tiles");
         ShowAllTiles();
+        if (settingsDialog_ && settingsDialog_->IsOpen()) {
+            settingsDialog_->BringToFront();
+        }
         return 0;
     }
 
@@ -385,6 +510,10 @@ LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_COMMAND:
             switch (LOWORD(wParam)) {
+                case kCmdOpenSettings:
+                    OpenSettingsDialog();
+                    return 0;
+
                 case kCmdToggleTiles:
                     ToggleAllTilesVisibility();
                     return 0;

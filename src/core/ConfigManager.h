@@ -32,6 +32,11 @@ public:
     bool UsedFallbackDataDir() const { return usedFallbackDir_; }
 
     AppConfig GetConfigCopy() const;
+    void UpdateGlobalConfig(const GlobalConfig& global);
+    void UpdateBoxConfig(const TileBoxConfig& box);
+    void AddBox(const TileBoxConfig& box);
+    void RemoveBox(const std::string& boxId);
+    void ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle);
     void UpdateBoxPosition(const std::string& boxId, int x, int y);
     void UpdateBoxPlacement(const std::string& boxId, const std::string& monitorId, int x, int y);
     int AddTileItems(const std::string& boxId, const std::vector<TileItemConfig>& newItems);
