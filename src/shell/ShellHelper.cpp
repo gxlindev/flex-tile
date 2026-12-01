@@ -124,4 +124,170 @@ bool OpenItemLocation(const std::wstring& targetPath, std::wstring& outError) {
     return true;
 }
 
+std::wstring CleanDroppedPath(const std::wstring& rawPath) {
+    if (rawPath.empty()) return {};
+    std::wstring s;
+    s.reserve(rawPath.size());
+
+    bool isUnc = (rawPath.size() >= 2 &&
+                  (rawPath[0] == L'\\' || rawPath[0] == L'/') &&
+                  (rawPath[1] == L'\\' || rawPath[1] == L'/'));
+    if (isUnc) {
+        s += L"\\\\";
+    }
+
+    size_t i = isUnc ? 2 : 0;
+    bool prevSlash = isUnc;
+    for (; i < rawPath.size(); ++i) {
+        wchar_t ch = (rawPath[i] == L'/') ? L'\\' : rawPath[i];
+        if (ch == L'\\') {
+            if (!prevSlash) {
+                s.push_back(L'\\');
+                prevSlash = true;
+            }
+        } else {
+            s.push_back(ch);
+            prevSlash = false;
+        }
+    }
+
+    // Strip trailing backslash except drive root like "C:\"
+    while (s.size() > 3 && s.back() == L'\\') {
+        s.pop_back();
+    }
+    if (s.size() >= 2 && s[1] == L':') {
+        s[0] = static_cast<wchar_t>(std::towupper(s[0]));
+    }
+    return s;
+}
+
+std::wstring NormalizePathForDedup(const std::wstring& rawPath) {
+    std::wstring cleaned = CleanDroppedPath(rawPath);
+    for (wchar_t& ch : cleaned) {
+        ch = static_cast<wchar_t>(std::towlower(ch));
+    }
+    return cleaned;
+}
+
+std::wstring ExtractDisplayTitleFromPath(const std::wstring& path) {
+    if (path.empty()) return L"Untitled";
+    size_t sep = path.find_last_of(L"\\/");
+    std::wstring name = (sep == std::wstring::npos) ? path : path.substr(sep + 1);
+    if (name.empty()) {
+        return path;
+    }
+    if (EndsWithCaseInsensitive(name, L".lnk") || EndsWithCaseInsensitive(name, L".exe")) {
+        if (name.size() > 4) {
+            name.resize(name.size() - 4);
+        }
+    }
+    return name;
+}
+
+TileDropTarget::TileDropTarget(DropCallback onDrop)
+    : onDrop_(std::move(onDrop)) {}
+
+void TileDropTarget::Detach() {
+    onDrop_ = nullptr;
+}
+
+HRESULT STDMETHODCALLTYPE TileDropTarget::QueryInterface(REFIID riid, void** ppvObject) {
+    if (ppvObject == nullptr) return E_POINTER;
+    if (riid == IID_IUnknown || riid == IID_IDropTarget) {
+        *ppvObject = static_cast<IDropTarget*>(this);
+        AddRef();
+        return S_OK;
+    }
+    *ppvObject = nullptr;
+    return E_NOINTERFACE;
+}
+
+ULONG STDMETHODCALLTYPE TileDropTarget::AddRef() {
+    return ++refCount_;
+}
+
+ULONG STDMETHODCALLTYPE TileDropTarget::Release() {
+    ULONG count = --refCount_;
+    if (count == 0) {
+        delete this;
+    }
+    return count;
+}
+
+bool TileDropTarget::HasHDrop(IDataObject* pDataObj) {
+    if (pDataObj == nullptr) return false;
+    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    return pDataObj->QueryGetData(&fmt) == S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE TileDropTarget::DragEnter(IDataObject* pDataObj, DWORD /*grfKeyState*/,
+                                                    POINTL /*pt*/, DWORD* pdwEffect) {
+    if (pdwEffect == nullptr) return E_INVALIDARG;
+    *pdwEffect = HasHDrop(pDataObj) ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE TileDropTarget::DragOver(DWORD /*grfKeyState*/, POINTL /*pt*/, DWORD* pdwEffect) {
+    if (pdwEffect == nullptr) return E_INVALIDARG;
+    if (*pdwEffect & DROPEFFECT_COPY) {
+        *pdwEffect = DROPEFFECT_COPY;
+    }
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE TileDropTarget::DragLeave() {
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE TileDropTarget::Drop(IDataObject* pDataObj, DWORD /*grfKeyState*/,
+                                               POINTL /*pt*/, DWORD* pdwEffect) {
+    if (pdwEffect == nullptr) return E_INVALIDARG;
+    *pdwEffect = DROPEFFECT_NONE;
+    if (pDataObj == nullptr) return E_INVALIDARG;
+
+    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM stg{};
+    if (FAILED(pDataObj->GetData(&fmt, &stg))) {
+        return S_OK;
+    }
+
+    std::vector<std::wstring> paths;
+    bool truncated = false;
+    if (stg.tymed == TYMED_HGLOBAL && stg.hGlobal != nullptr) {
+        HDROP hDrop = static_cast<HDROP>(::GlobalLock(stg.hGlobal));
+        if (hDrop != nullptr) {
+            UINT totalCount = ::DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
+            UINT processCount = totalCount;
+            if (processCount > kMaxDropItems) {
+                processCount = kMaxDropItems;
+                truncated = true;
+            }
+            paths.reserve(processCount);
+            for (UINT i = 0; i < processCount; ++i) {
+                UINT len = ::DragQueryFileW(hDrop, i, nullptr, 0);
+                if (len > 0) {
+                    std::wstring buf(len + 1, L'\0');
+                    if (::DragQueryFileW(hDrop, i, buf.data(), len + 1) > 0) {
+                        buf.resize(len);
+                        std::wstring cleaned = CleanDroppedPath(buf);
+                        if (!cleaned.empty()) {
+                            paths.push_back(std::move(cleaned));
+                        }
+                    }
+                }
+            }
+            ::GlobalUnlock(stg.hGlobal);
+        }
+    }
+    ::ReleaseStgMedium(&stg);
+
+    if (!paths.empty()) {
+        *pdwEffect = DROPEFFECT_COPY;
+        if (onDrop_) {
+            onDrop_(paths, truncated);
+        }
+    }
+    return S_OK;
+}
+
 } // namespace flextile::ShellHelper

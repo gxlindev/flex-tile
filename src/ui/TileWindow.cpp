@@ -1,14 +1,16 @@
 #include "ui/TileWindow.h"
+#include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
-#include "shell/ShellHelper.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
+#include <ole2.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <unordered_set>
 
 namespace flextile {
 
@@ -24,11 +26,56 @@ constexpr float kCellHeightDp = 74.0f;
 constexpr float kCellGapDp = 8.0f;
 constexpr int kColumns = 4;
 constexpr int kMaxVisibleRows = 3;
+constexpr int kSnapThresholdDp = 8;
 
 enum ItemMenuCmd : UINT {
     kCmdOpenLocation = 2001,
-    kCmdRemoveFromTile = 2002
+    kCmdRenameItem = 2002,
+    kCmdRemoveFromTile = 2003
 };
+
+struct RenameDlgState {
+    std::wstring initialTitle;
+    std::wstring resultTitle;
+    bool accepted = false;
+};
+
+INT_PTR CALLBACK RenameDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
+    constexpr int kEditId = 101;
+    switch (msg) {
+        case WM_INITDIALOG: {
+            auto* state = reinterpret_cast<RenameDlgState*>(lParam);
+            ::SetWindowLongPtrW(hDlg, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+            ::SetDlgItemTextW(hDlg, kEditId, state->initialTitle.c_str());
+            HWND hEdit = ::GetDlgItem(hDlg, kEditId);
+            if (hEdit) {
+                ::SendMessageW(hEdit, EM_SETSEL, 0, -1);
+                ::SetFocus(hEdit);
+            }
+            return FALSE;
+        }
+        case WM_COMMAND:
+            if (LOWORD(wParam) == IDOK) {
+                auto* state = reinterpret_cast<RenameDlgState*>(::GetWindowLongPtrW(hDlg, GWLP_USERDATA));
+                wchar_t buf[256]{};
+                ::GetDlgItemTextW(hDlg, kEditId, buf, ARRAYSIZE(buf));
+                if (state) {
+                    state->resultTitle = buf;
+                    state->accepted = !state->resultTitle.empty();
+                }
+                ::EndDialog(hDlg, IDOK);
+                return TRUE;
+            }
+            if (LOWORD(wParam) == IDCANCEL) {
+                ::EndDialog(hDlg, IDCANCEL);
+                return TRUE;
+            }
+            break;
+        default:
+            break;
+    }
+    return FALSE;
+}
 
 } // namespace
 
@@ -43,14 +90,10 @@ bool TileWindow::RegisterWindowClass(HINSTANCE hInstance) {
     return ::RegisterClassExW(&wc) != 0 || ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
-TileWindow::TileWindow(TileBoxConfig config,
-                       GlobalConfig globalConfig,
-                       PositionChangedCallback onPositionChanged,
-                       RemoveItemCallback onRemoveItem)
+TileWindow::TileWindow(TileBoxConfig config, GlobalConfig globalConfig, TileCallbacks callbacks)
     : config_(std::move(config)),
       globalConfig_(std::move(globalConfig)),
-      onPositionChanged_(std::move(onPositionChanged)),
-      onRemoveItem_(std::move(onRemoveItem)) {}
+      callbacks_(std::move(callbacks)) {}
 
 TileWindow::~TileWindow() {
     Destroy();
@@ -126,13 +169,19 @@ bool TileWindow::Create(HINSTANCE hInstance) {
     int heightDp = 42;
     GetCollapsedSizeDp(widthDp, heightDp);
 
+    int physX = config_.x;
+    int physY = config_.y;
+    UINT targetDpi = 96;
+    MonitorManager::Instance().MonitorDpToVirtualPx(
+        config_.monitorId, config_.x, config_.y, physX, physY, targetDpi);
+
     hwnd_ = ::CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
         kTileWindowClass,
         PathUtils::Utf8ToWide(config_.name).c_str(),
         WS_POPUP,
-        config_.x,
-        config_.y,
+        physX,
+        physY,
         widthDp,
         heightDp,
         nullptr,
@@ -146,10 +195,8 @@ bool TileWindow::Create(HINSTANCE hInstance) {
     }
 
     dpi_ = ::GetDpiForWindow(hwnd_);
-    if (dpi_ == 0) dpi_ = 96;
+    if (dpi_ == 0) dpi_ = targetDpi;
 
-    int physX = DpToPx(config_.x);
-    int physY = DpToPx(config_.y);
     int physW = DpToPx(widthDp);
     int physH = DpToPx(heightDp);
     ::SetWindowPos(hwnd_, HWND_BOTTOM, physX, physY, physW, physH, SWP_NOACTIVATE);
@@ -157,6 +204,18 @@ bool TileWindow::Create(HINSTANCE hInstance) {
     if (!InitRenderResources()) {
         Destroy();
         return false;
+    }
+
+    // Register pure OLE IDropTarget (paired with RevokeDragDrop in Destroy)
+    dropTarget_.Attach(new ShellHelper::TileDropTarget(
+        [this](const std::vector<std::wstring>& paths, bool truncated) {
+            OnFilesDropped(paths, truncated);
+        }));
+    HRESULT dragHr = ::RegisterDragDrop(hwnd_, dropTarget_.Get());
+    if (SUCCEEDED(dragHr)) {
+        dropRegistered_ = true;
+    } else {
+        Logger::Warning(L"RegisterDragDrop failed for tile " + PathUtils::Utf8ToWide(config_.id));
     }
 
     RequestIconsForVisibleItems();
@@ -171,6 +230,14 @@ void TileWindow::Destroy() {
         ::KillTimer(hwnd_, kAnimTimerId);
         ::KillTimer(hwnd_, kHoverExpandTimerId);
         ::KillTimer(hwnd_, kHoverCollapseTimerId);
+    }
+    if (dropRegistered_ && hwnd_ != nullptr) {
+        ::RevokeDragDrop(hwnd_);
+        dropRegistered_ = false;
+    }
+    if (dropTarget_) {
+        dropTarget_->Detach();
+        dropTarget_.Reset();
     }
     ReleaseRenderResources();
     if (hwnd_ != nullptr) {
@@ -204,11 +271,28 @@ void TileWindow::RebuildRenderResources() {
     }
 }
 
+void TileWindow::RelocateToValidMonitor() {
+    if (hwnd_ == nullptr) return;
+    RECT rc{};
+    ::GetWindowRect(hwnd_, &rc);
+    std::string monId = config_.monitorId;
+    int newDpX = config_.x;
+    int newDpY = config_.y;
+    if (MonitorManager::Instance().ClampRectToValidMonitor(rc, monId, newDpX, newDpY)) {
+        config_.monitorId = monId;
+        config_.x = newDpX;
+        config_.y = newDpY;
+        ::SetWindowPos(hwnd_, nullptr, rc.left, rc.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        if (callbacks_.onPlacementChanged) {
+            callbacks_.onPlacementChanged(config_.id, config_.monitorId, config_.x, config_.y);
+        }
+        Logger::Info(L"Relocated out-of-bounds tile [" + PathUtils::Utf8ToWide(config_.id) + L"] into valid monitor");
+    }
+}
+
 bool TileWindow::InitRenderResources() {
     auto& gfx = GraphicsContext::Instance();
-    if (!gfx.IsInitialized()) {
-        return false;
-    }
+    if (!gfx.IsInitialized()) return false;
 
     RECT rc{};
     ::GetClientRect(hwnd_, &rc);
@@ -338,9 +422,7 @@ ID2D1Bitmap* TileWindow::GetOrCreateItemBitmap(const std::wstring& targetPath, i
         static_cast<UINT32>(data.width * 4),
         props,
         &bmp);
-    if (FAILED(hr) || !bmp) {
-        return nullptr;
-    }
+    if (FAILED(hr) || !bmp) return nullptr;
 
     bitmapCache_[targetPath] = CachedBitmap{data.version, bmp};
     return bmp.Get();
@@ -353,7 +435,6 @@ void TileWindow::DrawItemIcon(const TileItemConfig& item, const D2D1_RECT_F& ico
 
     float opacity = (status == IconStatus::InvalidPath) ? 0.35f : 1.0f;
 
-    // Subtle backing rounded plate with iconRadius
     ComPtr<ID2D1SolidColorBrush> plateBrush;
     d2dContext_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.06f * opacity), &plateBrush);
     if (plateBrush) {
@@ -363,7 +444,6 @@ void TileWindow::DrawItemIcon(const TileItemConfig& item, const D2D1_RECT_F& ico
     if (bmp != nullptr) {
         d2dContext_->DrawBitmap(bmp, iconRect, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else {
-        // Placeholder or invalid-path glyph
         ComPtr<ID2D1SolidColorBrush> phBrush;
         D2D1_COLOR_F phColor = (status == IconStatus::InvalidPath)
                                    ? D2D1::ColorF(0.94f, 0.27f, 0.27f, 0.35f)
@@ -408,7 +488,6 @@ void TileWindow::Render() {
     d2dContext_->BeginDraw();
     d2dContext_->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
 
-    // Material background
     float alpha = static_cast<float>(config_.bgAlpha);
     if (config_.material == "ghost") {
         alpha = expanded_ ? 0.72f : 0.06f;
@@ -520,7 +599,6 @@ void TileWindow::RenderCollapsed(float w, float h) {
             }
         }
     } else if (config_.shape == "2x1") {
-        // Left: accent bar + title + item count; Right: 2 quick-launch icon buttons
         ComPtr<ID2D1SolidColorBrush> barBrush;
         d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &barBrush);
         if (barBrush) {
@@ -561,7 +639,6 @@ void TileWindow::RenderCollapsed(float w, float h) {
             }
         }
 
-        // Right quick-launch icons (up to 2)
         const float qSize = 34.0f;
         const float qY = (h - qSize) * 0.5f;
         for (int i = 0; i < 2 && i < static_cast<int>(config_.items.size()); ++i) {
@@ -578,7 +655,6 @@ void TileWindow::RenderCollapsed(float w, float h) {
             hitRects_.push_back(HitRect{qRect, i, false});
         }
     } else if (config_.shape == "2x2") {
-        // Header + 2x2 grid
         ComPtr<ID2D1SolidColorBrush> dotBrush;
         d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &dotBrush);
         if (dotBrush) {
@@ -623,7 +699,6 @@ void TileWindow::RenderCollapsed(float w, float h) {
             DrawItemIcon(config_.items[i], iconRect, iconR, DpToPx(40));
         }
     } else {
-        // "line" pill (230x42dp)
         float dotR = static_cast<float>(config_.dotSize) * 0.5f;
         float dotCx = 16.0f + dotR;
         float dotCy = h * 0.5f;
@@ -685,14 +760,12 @@ void TileWindow::RenderExpanded(float w, float h) {
     std::wstring fontName = PathUtils::Utf8ToWide(config_.fontFamily);
     std::wstring title = PathUtils::Utf8ToWide(config_.name);
 
-    // Header
     ComPtr<ID2D1SolidColorBrush> dotBrush;
     d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &dotBrush);
     if (dotBrush) {
         d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(18.0f, 20.0f), 4.0f, 4.0f), dotBrush.Get());
     }
 
-    // Explicit close button '×' at top-right
     D2D1_RECT_F closeRect{w - 34.0f, 8.0f, w - 10.0f, 32.0f};
     hitRects_.push_back(HitRect{closeRect, -1, true});
     if (hoveredCloseBtn_) {
@@ -730,7 +803,6 @@ void TileWindow::RenderExpanded(float w, float h) {
         }
     }
 
-    // Clip grid area for scrolling
     D2D1_RECT_F clipRect{kExpandedPadDp, kExpandedHeaderDp, w - kExpandedPadDp, h - kExpandedPadDp};
     d2dContext_->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
@@ -764,7 +836,14 @@ void TileWindow::RenderExpanded(float w, float h) {
         D2D1_RECT_F cellRect{x, y, x + kCellWidthDp, y + kCellHeightDp};
         hitRects_.push_back(HitRect{cellRect, i, false});
 
-        if (hoveredItemIndex_ == i) {
+        bool isDraggedSrc = (draggingItem_ && dragItemIndex_ == i);
+        if (isDraggedSrc) {
+            ComPtr<ID2D1SolidColorBrush> srcBrush;
+            d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 0.20f), &srcBrush);
+            if (srcBrush) {
+                d2dContext_->FillRoundedRectangle(D2D1::RoundedRect(cellRect, 10.0f, 10.0f), srcBrush.Get());
+            }
+        } else if (hoveredItemIndex_ == i) {
             ComPtr<ID2D1SolidColorBrush> hoverBrush;
             d2dContext_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.12f), &hoverBrush);
             if (hoverBrush) {
@@ -795,6 +874,22 @@ void TileWindow::RenderExpanded(float w, float h) {
         }
     }
 
+    // Draw insertion indicator line when dragging to reorder
+    if (draggingItem_ && dragInsertIndex_ >= 0 && dragInsertIndex_ <= static_cast<int>(config_.items.size())) {
+        int slotIdx = dragInsertIndex_;
+        int col = slotIdx % kColumns;
+        int row = slotIdx / kColumns;
+        float lineX = kExpandedPadDp + col * (kCellWidthDp + kCellGapDp) - kCellGapDp * 0.5f;
+        float lineY = kExpandedHeaderDp + row * (kCellHeightDp + kCellGapDp) - static_cast<float>(scrollOffsetDp_);
+        ComPtr<ID2D1SolidColorBrush> lineBrush;
+        d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 0.95f), &lineBrush);
+        if (lineBrush) {
+            d2dContext_->DrawLine(D2D1::Point2F(lineX, lineY + 4.0f),
+                                  D2D1::Point2F(lineX, lineY + kCellHeightDp - 4.0f),
+                                  lineBrush.Get(), 2.5f);
+        }
+    }
+
     d2dContext_->PopAxisAlignedClip();
 }
 
@@ -819,6 +914,9 @@ void TileWindow::Collapse() {
     expanded_ = false;
     hoveredItemIndex_ = -1;
     hoveredCloseBtn_ = false;
+    draggingItem_ = false;
+    dragItemIndex_ = -1;
+    dragInsertIndex_ = -1;
     StartAnimation(false);
 }
 
@@ -851,13 +949,11 @@ float TileWindow::ApplyEasing(float t) const {
         return t;
     }
     if (globalConfig_.animEasing == "spring") {
-        // Subtle overshoot spring curve (c1 = 1.2)
         const float c1 = 1.2f;
         const float c3 = c1 + 1.0f;
         float u = t - 1.0f;
         return 1.0f + c3 * u * u * u + c1 * u * u;
     }
-    // Default easeOut cubic
     float inv = 1.0f - t;
     return 1.0f - inv * inv * inv;
 }
@@ -882,7 +978,6 @@ void TileWindow::OnAnimationTick() {
     if (rawT >= 1.0f) {
         animProgress_ = animTo_;
         animating_ = false;
-        // Stop timer immediately when animation finishes -> 0% idle CPU/GPU refresh
         ::KillTimer(hwnd_, kAnimTimerId);
         if (!expanded_) {
             SendToDesktopBottom();
@@ -907,25 +1002,139 @@ int TileWindow::HitTestItem(int pxX, int pxY, bool& outIsCloseBtn) const {
     return -1;
 }
 
+int TileWindow::ComputeInsertIndex(int pxX, int pxY) const {
+    float dpX = PxToDpFloat(pxX) - kExpandedPadDp;
+    float dpY = PxToDpFloat(pxY) - kExpandedHeaderDp + static_cast<float>(scrollOffsetDp_);
+    int col = std::clamp(static_cast<int>(std::floor((dpX + (kCellWidthDp + kCellGapDp) * 0.5f) / (kCellWidthDp + kCellGapDp))),
+                         0, kColumns);
+    int row = std::max(0, static_cast<int>(std::floor(dpY / (kCellHeightDp + kCellGapDp))));
+    int idx = row * kColumns + col;
+    return std::clamp(idx, 0, static_cast<int>(config_.items.size()));
+}
+
 void TileWindow::LaunchItemAt(int itemIndex) {
-    if (itemIndex < 0 || itemIndex >= static_cast<int>(config_.items.size())) {
-        return;
-    }
+    if (itemIndex < 0 || itemIndex >= static_cast<int>(config_.items.size())) return;
     std::wstring err;
     if (!ShellHelper::LaunchItem(config_.items[itemIndex], hwnd_, err)) {
         ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 提示", MB_OK | MB_ICONWARNING);
     }
 }
 
-void TileWindow::ShowItemContextMenu(int itemIndex, POINT screenPt) {
-    if (itemIndex < 0 || itemIndex >= static_cast<int>(config_.items.size())) {
-        return;
+void TileWindow::OnFilesDropped(const std::vector<std::wstring>& paths, bool truncated) {
+    std::unordered_set<std::wstring> existingKeys;
+    for (const auto& existing : config_.items) {
+        existingKeys.insert(ShellHelper::NormalizePathForDedup(PathUtils::Utf8ToWide(existing.targetPath)));
     }
+
+    std::vector<TileItemConfig> added;
+    uint64_t seq = ::GetTickCount64();
+    for (const auto& rawPath : paths) {
+        std::wstring dedupKey = ShellHelper::NormalizePathForDedup(rawPath);
+        if (dedupKey.empty() || existingKeys.count(dedupKey) > 0) {
+            continue;
+        }
+        existingKeys.insert(dedupKey);
+
+        TileItemConfig item;
+        item.id = "item_" + std::to_string(seq++) + "_" + std::to_string(config_.items.size() + added.size());
+        item.title = PathUtils::WideToUtf8(ShellHelper::ExtractDisplayTitleFromPath(rawPath));
+        item.targetPath = PathUtils::WideToUtf8(rawPath);
+        config_.items.push_back(item);
+        added.push_back(std::move(item));
+    }
+
+    if (!added.empty()) {
+        if (callbacks_.onAddItems) {
+            callbacks_.onAddItems(config_.id, added);
+        }
+        RequestIconsForVisibleItems();
+        if (expanded_) {
+            float w = 0.0f, h = 0.0f;
+            GetCurrentSizeDp(w, h);
+            int pw = DpToPx(static_cast<int>(std::round(w)));
+            int ph = DpToPx(static_cast<int>(std::round(h)));
+            ::SetWindowPos(hwnd_, nullptr, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+        }
+        Render();
+    }
+
+    if (truncated && callbacks_.onNotifyWarning) {
+        callbacks_.onNotifyWarning(
+            L"flex-tile 拖放上限提示",
+            L"单次最多拖入 200 个项目，超出部分已自动忽略。");
+    }
+}
+
+bool TileWindow::PromptRenameDialog(HWND owner, const std::wstring& currentTitle, std::wstring& outTitle) {
+    // Build compact in-memory DLGTEMPLATE (header + EDIT + OK + CANCEL)
+    alignas(4) BYTE buf[1024]{};
+    BYTE* p = buf;
+    auto align4 = [&]() {
+        uintptr_t addr = reinterpret_cast<uintptr_t>(p);
+        p += (4 - (addr & 3)) & 3;
+    };
+    auto writeWord = [&](WORD v) {
+        *reinterpret_cast<WORD*>(p) = v;
+        p += sizeof(WORD);
+    };
+    auto writeStr = [&](const wchar_t* s) {
+        size_t len = wcslen(s) + 1;
+        memcpy(p, s, len * sizeof(wchar_t));
+        p += len * sizeof(wchar_t);
+    };
+
+    auto* dlg = reinterpret_cast<DLGTEMPLATE*>(p);
+    dlg->style = DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
+    dlg->cdit = 3;
+    dlg->x = 0; dlg->y = 0; dlg->cx = 190; dlg->cy = 68;
+    p += sizeof(DLGTEMPLATE);
+    writeWord(0); // menu
+    writeWord(0); // class
+    writeStr(L"重命名显示名称");
+
+    auto addCtrl = [&](DWORD style, short x, short y, short cx, short cy, WORD id, WORD atomClass, const wchar_t* text) {
+        align4();
+        auto* item = reinterpret_cast<DLGITEMTEMPLATE*>(p);
+        item->style = WS_CHILD | WS_VISIBLE | style;
+        item->x = x; item->y = y; item->cx = cx; item->cy = cy;
+        item->id = id;
+        p += sizeof(DLGITEMTEMPLATE);
+        writeWord(0xFFFF);
+        writeWord(atomClass);
+        writeStr(text);
+        writeWord(0);
+    };
+
+    addCtrl(WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 10, 12, 170, 14, 101, 0x0081, L"");
+    addCtrl(BS_DEFPUSHBUTTON | WS_TABSTOP, 74, 40, 46, 16, IDOK, 0x0080, L"确定");
+    addCtrl(BS_PUSHBUTTON | WS_TABSTOP, 126, 40, 46, 16, IDCANCEL, 0x0080, L"取消");
+
+    RenameDlgState state;
+    state.initialTitle = currentTitle;
+    ::DialogBoxIndirectParamW(
+        reinterpret_cast<HINSTANCE>(::GetWindowLongPtrW(owner, GWLP_HINSTANCE)),
+        reinterpret_cast<LPCDLGTEMPLATEW>(buf),
+        owner,
+        RenameDlgProc,
+        reinterpret_cast<LPARAM>(&state));
+
+    if (state.accepted) {
+        outTitle = state.resultTitle;
+        return true;
+    }
+    return false;
+}
+
+void TileWindow::ShowItemContextMenu(int itemIndex, POINT screenPt) {
+    if (itemIndex < 0 || itemIndex >= static_cast<int>(config_.items.size())) return;
 
     UniqueMenu menu(::CreatePopupMenu());
     if (!menu) return;
 
     ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenLocation, L"打开文件所在位置");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdRenameItem, L"重命名显示名称");
+    ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
     ::AppendMenuW(menu.get(), MF_STRING, kCmdRemoveFromTile, L"从磁贴中移除");
 
     inContextMenu_ = true;
@@ -939,13 +1148,26 @@ void TileWindow::ShowItemContextMenu(int itemIndex, POINT screenPt) {
         if (!ShellHelper::OpenItemLocation(target, err)) {
             ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 提示", MB_OK | MB_ICONWARNING);
         }
+    } else if (cmd == kCmdRenameItem) {
+        inContextMenu_ = true;
+        std::wstring newTitle;
+        bool ok = PromptRenameDialog(hwnd_, PathUtils::Utf8ToWide(config_.items[itemIndex].title), newTitle);
+        inContextMenu_ = false;
+        if (ok && !newTitle.empty()) {
+            std::string utf8Title = PathUtils::WideToUtf8(newTitle);
+            config_.items[itemIndex].title = utf8Title;
+            if (callbacks_.onRenameItem) {
+                callbacks_.onRenameItem(config_.id, config_.items[itemIndex].id, utf8Title);
+            }
+            Render();
+        }
     } else if (cmd == kCmdRemoveFromTile) {
         std::string itemId = config_.items[itemIndex].id;
         config_.items.erase(config_.items.begin() + itemIndex);
         hoveredItemIndex_ = -1;
         scrollOffsetDp_ = std::min(scrollOffsetDp_, GetMaxScrollDp());
-        if (onRemoveItem_) {
-            onRemoveItem_(config_.id, itemId);
+        if (callbacks_.onRemoveItem) {
+            callbacks_.onRemoveItem(config_.id, itemId);
         }
         float w = 0.0f, h = 0.0f;
         GetCurrentSizeDp(w, h);
@@ -977,8 +1199,6 @@ LRESULT CALLBACK TileWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_MOUSEACTIVATE:
-            // Collapsed (both modes) & Hover Expanded: always MA_NOACTIVATE.
-            // Click Expanded: MA_ACTIVATE.
             if (expanded_ && globalConfig_.triggerMode != "hover") {
                 return MA_ACTIVATE;
             }
@@ -1049,11 +1269,18 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONDOWN: {
             pointerDown_ = true;
             dragging_ = false;
+            draggingItem_ = false;
+            dragItemIndex_ = -1;
+            dragInsertIndex_ = -1;
             ::GetCursorPos(&dragStartScreen_);
             RECT rc{};
             ::GetWindowRect(hwnd_, &rc);
             dragStartWin_.x = rc.left;
             dragStartWin_.y = rc.top;
+            if (expanded_) {
+                bool isClose = false;
+                dragItemIndex_ = HitTestItem(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), isClose);
+            }
             ::SetCapture(hwnd_);
             return 0;
         }
@@ -1078,6 +1305,24 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ::GetCursorPos(&cur);
                 int dx = cur.x - dragStartScreen_.x;
                 int dy = cur.y - dragStartScreen_.y;
+
+                if (expanded_ && dragItemIndex_ >= 0) {
+                    if (!draggingItem_) {
+                        if (std::abs(dx) >= ::GetSystemMetrics(SM_CXDRAG) ||
+                            std::abs(dy) >= ::GetSystemMetrics(SM_CYDRAG)) {
+                            draggingItem_ = true;
+                        }
+                    }
+                    if (draggingItem_) {
+                        int newInsert = ComputeInsertIndex(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                        if (newInsert != dragInsertIndex_) {
+                            dragInsertIndex_ = newInsert;
+                            Render();
+                        }
+                    }
+                    return 0;
+                }
+
                 if (!dragging_ && !globalConfig_.lockPosition && !expanded_) {
                     if (std::abs(dx) >= ::GetSystemMetrics(SM_CXDRAG) ||
                         std::abs(dy) >= ::GetSystemMetrics(SM_CYDRAG)) {
@@ -1086,7 +1331,24 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                 }
                 if (dragging_) {
-                    ::SetWindowPos(hwnd_, nullptr, dragStartWin_.x + dx, dragStartWin_.y + dy,
+                    RECT rc{};
+                    ::GetWindowRect(hwnd_, &rc);
+                    int w = rc.right - rc.left;
+                    int h = rc.bottom - rc.top;
+                    RECT proposed{dragStartWin_.x + dx, dragStartWin_.y + dy,
+                                  dragStartWin_.x + dx + w, dragStartWin_.y + dy + h};
+
+                    const MonitorInfo* mon = MonitorManager::Instance().FindByPointPx(cur);
+                    if (mon) {
+                        std::vector<RECT> others;
+                        if (callbacks_.getOtherTileRects) {
+                            others = callbacks_.getOtherTileRects(config_.id);
+                        }
+                        proposed = MonitorManager::SnapRectToEdges(
+                            proposed, mon->workRectPx, others, DpToPx(kSnapThresholdDp));
+                    }
+
+                    ::SetWindowPos(hwnd_, nullptr, proposed.left, proposed.top,
                                    0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 }
                 return 0;
@@ -1123,14 +1385,38 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ::ReleaseCapture();
             }
 
+            if (draggingItem_) {
+                int fromIdx = dragItemIndex_;
+                int toIdx = dragInsertIndex_;
+                draggingItem_ = false;
+                dragItemIndex_ = -1;
+                dragInsertIndex_ = -1;
+                int n = static_cast<int>(config_.items.size());
+                if (fromIdx >= 0 && fromIdx < n && toIdx >= 0 && toIdx <= n) {
+                    int targetIdx = (toIdx > fromIdx) ? (toIdx - 1) : toIdx;
+                    targetIdx = std::clamp(targetIdx, 0, n - 1);
+                    if (targetIdx != fromIdx) {
+                        TileItemConfig moved = std::move(config_.items[fromIdx]);
+                        config_.items.erase(config_.items.begin() + fromIdx);
+                        config_.items.insert(config_.items.begin() + targetIdx, std::move(moved));
+                        if (callbacks_.onReorderItem) {
+                            callbacks_.onReorderItem(config_.id, fromIdx, targetIdx);
+                        }
+                    }
+                }
+                Render();
+                return 0;
+            }
+
             if (dragging_) {
                 dragging_ = false;
                 RECT rc{};
                 ::GetWindowRect(hwnd_, &rc);
-                config_.x = PxToDp(rc.left);
-                config_.y = PxToDp(rc.top);
-                if (onPositionChanged_) {
-                    onPositionChanged_(config_.id, config_.x, config_.y);
+                MonitorManager::Instance().VirtualPxToMonitorDp(
+                    rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top,
+                    config_.monitorId, config_.x, config_.y);
+                if (callbacks_.onPlacementChanged) {
+                    callbacks_.onPlacementChanged(config_.id, config_.monitorId, config_.x, config_.y);
                 }
                 return 0;
             }
@@ -1163,6 +1449,9 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_CAPTURECHANGED:
             pointerDown_ = false;
             dragging_ = false;
+            draggingItem_ = false;
+            dragItemIndex_ = -1;
+            dragInsertIndex_ = -1;
             return 0;
 
         case WM_DPICHANGED: {
@@ -1176,6 +1465,8 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ::SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top, physW, physH,
                            SWP_NOZORDER | SWP_NOACTIVATE);
             ResizeRenderTarget(static_cast<UINT>(physW), static_cast<UINT>(physH));
+            bitmapCache_.clear();
+            RequestIconsForVisibleItems();
             Render();
             return 0;
         }

@@ -33,6 +33,10 @@ public:
 
     AppConfig GetConfigCopy() const;
     void UpdateBoxPosition(const std::string& boxId, int x, int y);
+    void UpdateBoxPlacement(const std::string& boxId, const std::string& monitorId, int x, int y);
+    int AddTileItems(const std::string& boxId, const std::vector<TileItemConfig>& newItems);
+    void ReorderTileItem(const std::string& boxId, int fromIndex, int toIndex);
+    void RenameTileItem(const std::string& boxId, const std::string& itemId, const std::string& newTitle);
     void RemoveTileItem(const std::string& boxId, const std::string& itemId);
     void SetEnableGlobalHotkey(bool enabled);
 

@@ -2,6 +2,7 @@
 
 #include "core/ConfigSchema.h"
 #include "shell/IconCache.h"
+#include "shell/ShellHelper.h"
 #include "utils/RaiiWrappers.h"
 
 #include <d2d1_1.h>
@@ -18,17 +19,21 @@
 
 namespace flextile {
 
+struct TileCallbacks {
+    std::function<void(const std::string& boxId, const std::string& monitorId, int dpX, int dpY)> onPlacementChanged;
+    std::function<void(const std::string& boxId, const std::vector<TileItemConfig>& addedItems)> onAddItems;
+    std::function<void(const std::string& boxId, int fromIndex, int toIndex)> onReorderItem;
+    std::function<void(const std::string& boxId, const std::string& itemId, const std::string& newTitle)> onRenameItem;
+    std::function<void(const std::string& boxId, const std::string& itemId)> onRemoveItem;
+    std::function<std::vector<RECT>(const std::string& excludeBoxId)> getOtherTileRects;
+    std::function<void(const std::wstring& title, const std::wstring& message)> onNotifyWarning;
+};
+
 class TileWindow {
 public:
     static constexpr UINT kMsgIconReady = WM_APP + 201;
 
-    using PositionChangedCallback = std::function<void(const std::string& boxId, int dpX, int dpY)>;
-    using RemoveItemCallback = std::function<void(const std::string& boxId, const std::string& itemId)>;
-
-    TileWindow(TileBoxConfig config,
-               GlobalConfig globalConfig,
-               PositionChangedCallback onPositionChanged = nullptr,
-               RemoveItemCallback onRemoveItem = nullptr);
+    TileWindow(TileBoxConfig config, GlobalConfig globalConfig, TileCallbacks callbacks);
     ~TileWindow();
 
     TileWindow(const TileWindow&) = delete;
@@ -42,6 +47,7 @@ public:
     void SendToDesktopBottom();
     void RebuildRenderResources();
     void UpdateGlobalConfig(const GlobalConfig& globalConfig);
+    void RelocateToValidMonitor();
 
     HWND GetHwnd() const { return hwnd_; }
     const std::string& GetId() const { return config_.id; }
@@ -96,19 +102,23 @@ private:
     int PxToDp(int px) const;
     float PxToDpFloat(int px) const;
     int HitTestItem(int pxX, int pxY, bool& outIsCloseBtn) const;
+    int ComputeInsertIndex(int pxX, int pxY) const;
     void ShowItemContextMenu(int itemIndex, POINT screenPt);
     void LaunchItemAt(int itemIndex);
+    void OnFilesDropped(const std::vector<std::wstring>& paths, bool truncated);
 
+    static bool PromptRenameDialog(HWND owner, const std::wstring& currentTitle, std::wstring& outTitle);
     static D2D1_COLOR_F ParseHexColor(const std::string& hex, float alpha);
 
     TileBoxConfig config_;
     GlobalConfig globalConfig_;
-    PositionChangedCallback onPositionChanged_;
-    RemoveItemCallback onRemoveItem_;
+    TileCallbacks callbacks_;
 
     HWND hwnd_ = nullptr;
     UINT dpi_ = 96;
     bool visible_ = true;
+    bool dropRegistered_ = false;
+    ComPtr<ShellHelper::TileDropTarget> dropTarget_;
 
     bool expanded_ = false;
     bool animating_ = false;
@@ -119,6 +129,9 @@ private:
 
     bool pointerDown_ = false;
     bool dragging_ = false;
+    bool draggingItem_ = false;
+    int dragItemIndex_ = -1;
+    int dragInsertIndex_ = -1;
     bool hoverTracking_ = false;
     bool inContextMenu_ = false;
     POINT dragStartScreen_{};

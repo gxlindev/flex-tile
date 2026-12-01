@@ -1,4 +1,5 @@
 #include "core/DesktopManager.h"
+#include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
 #include "shell/IconCache.h"
 #include "utils/Logger.h"
@@ -71,6 +72,7 @@ bool DesktopManager::Initialize(ConfigLoadStatus loadStatus) {
         }
     });
 
+    MonitorManager::Instance().Refresh();
     IconCache::Instance().Start();
     CreateTileWindows();
     UpdateGlobalHotkey();
@@ -260,15 +262,39 @@ void DesktopManager::CreateTileWindows() {
     tiles_.clear();
     AppConfig cfg = configManager_.GetConfigCopy();
     for (const auto& box : cfg.boxes) {
-        auto tile = std::make_unique<TileWindow>(
-            box,
-            cfg.global,
-            [this](const std::string& boxId, int dpX, int dpY) {
-                configManager_.UpdateBoxPosition(boxId, dpX, dpY);
-            },
-            [this](const std::string& boxId, const std::string& itemId) {
-                configManager_.RemoveTileItem(boxId, itemId);
-            });
+        TileCallbacks cbs;
+        cbs.onPlacementChanged = [this](const std::string& boxId, const std::string& monId, int dpX, int dpY) {
+            configManager_.UpdateBoxPlacement(boxId, monId, dpX, dpY);
+        };
+        cbs.onAddItems = [this](const std::string& boxId, const std::vector<TileItemConfig>& added) {
+            configManager_.AddTileItems(boxId, added);
+        };
+        cbs.onReorderItem = [this](const std::string& boxId, int fromIdx, int toIdx) {
+            configManager_.ReorderTileItem(boxId, fromIdx, toIdx);
+        };
+        cbs.onRenameItem = [this](const std::string& boxId, const std::string& itemId, const std::string& newTitle) {
+            configManager_.RenameTileItem(boxId, itemId, newTitle);
+        };
+        cbs.onRemoveItem = [this](const std::string& boxId, const std::string& itemId) {
+            configManager_.RemoveTileItem(boxId, itemId);
+        };
+        cbs.getOtherTileRects = [this](const std::string& excludeBoxId) {
+            std::vector<RECT> rects;
+            for (const auto& t : tiles_) {
+                if (t && t->IsVisible() && t->GetId() != excludeBoxId && t->GetHwnd() != nullptr) {
+                    RECT rc{};
+                    if (::GetWindowRect(t->GetHwnd(), &rc)) {
+                        rects.push_back(rc);
+                    }
+                }
+            }
+            return rects;
+        };
+        cbs.onNotifyWarning = [this](const std::wstring& title, const std::wstring& message) {
+            ShowTrayBalloon(title.c_str(), message.c_str(), NIIF_WARNING);
+        };
+
+        auto tile = std::make_unique<TileWindow>(box, cfg.global, std::move(cbs));
         if (tile->Create(hInstance_)) {
             tiles_.push_back(std::move(tile));
         }
@@ -380,6 +406,16 @@ LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     return 0;
             }
             break;
+
+        case WM_DISPLAYCHANGE:
+            Logger::Info(L"WM_DISPLAYCHANGE received; refreshing monitors and relocating out-of-bounds tiles");
+            MonitorManager::Instance().Refresh();
+            for (auto& tile : tiles_) {
+                if (tile) {
+                    tile->RelocateToValidMonitor();
+                }
+            }
+            return 0;
 
         case WM_QUERYENDSESSION:
             configManager_.FlushPendingSave();

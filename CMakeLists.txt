@@ -15,6 +15,7 @@ add_executable(flex-tile WIN32
     src/utils/PathUtils.cpp
     src/core/ConfigSchema.cpp
     src/core/ConfigManager.cpp
+    src/core/MonitorManager.cpp
     src/core/DesktopManager.cpp
     src/graphics/GraphicsContext.cpp
     src/shell/ShellHelper.cpp

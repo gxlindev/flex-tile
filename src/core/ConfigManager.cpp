@@ -299,6 +299,91 @@ void ConfigManager::UpdateBoxPosition(const std::string& boxId, int x, int y) {
     RequestSave();
 }
 
+void ConfigManager::UpdateBoxPlacement(const std::string& boxId, const std::string& monitorId, int x, int y) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                box.monitorId = monitorId;
+                box.x = x;
+                box.y = y;
+                dirty_ = true;
+                break;
+            }
+        }
+    }
+    RequestSave();
+}
+
+int ConfigManager::AddTileItems(const std::string& boxId, const std::vector<TileItemConfig>& newItems) {
+    int added = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                for (const auto& item : newItems) {
+                    box.items.push_back(item);
+                    ++added;
+                }
+                if (added > 0) {
+                    dirty_ = true;
+                }
+                break;
+            }
+        }
+    }
+    if (added > 0) {
+        RequestSave();
+    }
+    return added;
+}
+
+void ConfigManager::ReorderTileItem(const std::string& boxId, int fromIndex, int toIndex) {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                int n = static_cast<int>(box.items.size());
+                if (fromIndex >= 0 && fromIndex < n && toIndex >= 0 && toIndex < n && fromIndex != toIndex) {
+                    TileItemConfig moved = std::move(box.items[fromIndex]);
+                    box.items.erase(box.items.begin() + fromIndex);
+                    box.items.insert(box.items.begin() + toIndex, std::move(moved));
+                    dirty_ = true;
+                    changed = true;
+                }
+                break;
+            }
+        }
+    }
+    if (changed) {
+        RequestSave();
+    }
+}
+
+void ConfigManager::RenameTileItem(const std::string& boxId, const std::string& itemId, const std::string& newTitle) {
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                for (auto& it : box.items) {
+                    if (it.id == itemId) {
+                        it.title = newTitle;
+                        dirty_ = true;
+                        changed = true;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (changed) {
+        RequestSave();
+    }
+}
+
 void ConfigManager::RemoveTileItem(const std::string& boxId, const std::string& itemId) {
     bool removed = false;
     {
