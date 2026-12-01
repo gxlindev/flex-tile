@@ -355,6 +355,7 @@ void ConfigManager::ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle) {
             box.iconRadius = sourceStyle.iconRadius;
             box.dotSize = sourceStyle.dotSize;
             box.fontFamily = sourceStyle.fontFamily;
+            box.customFontFile = sourceStyle.customFontFile;
             box.fontSize = sourceStyle.fontSize;
             box.fontWeight = sourceStyle.fontWeight;
         }

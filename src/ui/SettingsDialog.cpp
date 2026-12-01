@@ -1,4 +1,5 @@
 #include "ui/SettingsDialog.h"
+#include "ui/FontLoader.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
@@ -42,6 +43,7 @@ enum ControlId : int {
     kIdCmbFontFamily = 301,
     kIdSldFontSize = 302,
     kIdCmbFontWeight = 303,
+    kIdBtnImportFont = 304,
 
     kIdCmbColorTarget = 401,
     kIdEdtHex = 402,
@@ -299,8 +301,8 @@ void SettingsDialog::CreateControls() {
     // Multi-box section
     makeCtrl(L"BUTTON", L"多盒子管理与形态材质", BS_GROUPBOX, 14, 315, 355, 250, 0);
 
-    makeLabel(L"编辑盒子:", 28, 342, 65, 20);
-    cmbBoxSelect_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 96, 339, 255, 180, kIdCmbBoxSelect);
+    makeLabel(L"编辑盒子:", 28, 342, 85, 20);
+    cmbBoxSelect_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 114, 339, 237, 180, kIdCmbBoxSelect);
 
     btnNewBox_ = makeCtrl(L"BUTTON", L"新建盒子", WS_TABSTOP, 28, 372, 95, 26, kIdBtnNewBox);
     btnRenameBox_ = makeCtrl(L"BUTTON", L"重命名", WS_TABSTOP, 132, 372, 95, 26, kIdBtnRenameBox);
@@ -322,75 +324,79 @@ void SettingsDialog::CreateControls() {
     btnApplyAll_ = makeCtrl(L"BUTTON", L"将当前外观样式应用到全部盒子", WS_TABSTOP, 28, 490, 323, 30, kIdBtnApplyAll);
 
     // ==================== Right Column: Font, Color & Geometry ====================
-    makeCtrl(L"BUTTON", L"基础字体排版 (系统字体)", BS_GROUPBOX, 384, 10, 370, 128, 0);
+    makeCtrl(L"BUTTON", L"基础字体排版 (系统字体 / 自定义导入)", BS_GROUPBOX, 384, 10, 370, 142, 0);
 
-    makeLabel(L"系统字体:", 398, 36, 68, 20);
-    cmbFontFamily_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 470, 33, 180, 180, kIdCmbFontFamily);
+    makeLabel(L"系统字体:", 398, 34, 72, 20);
+    cmbFontFamily_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 31, 155, 180, kIdCmbFontFamily);
     const wchar_t* sysFonts[] = {L"Segoe UI", L"Microsoft YaHei", L"Consolas", L"KaiTi", L"SimSun", L"Arial"};
     for (const auto* f : sysFonts) {
         ::SendMessageW(cmbFontFamily_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f));
     }
+    btnImportFont_ = makeCtrl(L"BUTTON", L"导入 .ttf/.otf...", WS_TABSTOP, 635, 30, 106, 24, kIdBtnImportFont);
 
-    makeLabel(L"字体大小:", 398, 68, 68, 20);
-    sldFontSize_ = makeSlider(468, 64, 195, 26, kIdSldFontSize, 10, 24);
-    lblFontSize_ = makeLabel(L"13dp", 670, 68, 65, 20);
+    makeLabel(L"当前外部字体:", 398, 62, 92, 20);
+    lblCustomFont_ = makeLabel(L"(使用系统字体)", 494, 62, 245, 20);
 
-    makeLabel(L"字体粗细:", 398, 100, 68, 20);
-    cmbFontWeight_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 470, 97, 150, 120, kIdCmbFontWeight);
+    makeLabel(L"字体大小:", 398, 90, 72, 20);
+    sldFontSize_ = makeSlider(474, 86, 195, 26, kIdSldFontSize, 10, 24);
+    lblFontSize_ = makeLabel(L"13dp", 674, 90, 65, 20);
+
+    makeLabel(L"字体粗细:", 398, 120, 72, 20);
+    cmbFontWeight_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 117, 150, 120, kIdCmbFontWeight);
     ::SendMessageW(cmbFontWeight_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"400 常规"));
     ::SendMessageW(cmbFontWeight_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"700 加粗"));
 
     // Color & Geometry
-    makeCtrl(L"BUTTON", L"独立色彩与几何参数", BS_GROUPBOX, 384, 146, 370, 419, 0);
+    makeCtrl(L"BUTTON", L"独立色彩与几何参数", BS_GROUPBOX, 384, 158, 370, 407, 0);
 
-    makeLabel(L"调色对象:", 398, 172, 68, 20);
-    cmbColorTarget_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 470, 169, 175, 140, kIdCmbColorTarget);
+    makeLabel(L"调色对象:", 398, 182, 72, 20);
+    cmbColorTarget_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 179, 175, 140, kIdCmbColorTarget);
     ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"盒子底色 (bgColor)"));
     ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"字体颜色 (textColor)"));
     ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"圆点强调色 (accentColor)"));
     ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"边框颜色 (borderColor)"));
     ::SendMessageW(cmbColorTarget_, CB_SETCURSEL, 0, 0);
 
-    makeLabel(L"HEX 色值:", 398, 204, 68, 20);
-    edtHex_ = makeCtrl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 470, 201, 95, 22, kIdEdtHex);
-    stcColorSwatch_ = makeCtrl(L"STATIC", L"", SS_SUNKEN, 572, 201, 28, 22, kIdStcSwatch);
-    btnChooseColor_ = makeCtrl(L"BUTTON", L"取色器...", WS_TABSTOP, 608, 200, 82, 24, kIdBtnChooseColor);
+    makeLabel(L"HEX 色值:", 398, 212, 72, 20);
+    edtHex_ = makeCtrl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 474, 209, 95, 22, kIdEdtHex);
+    stcColorSwatch_ = makeCtrl(L"STATIC", L"", SS_SUNKEN, 576, 209, 28, 22, kIdStcSwatch);
+    btnChooseColor_ = makeCtrl(L"BUTTON", L"取色器...", WS_TABSTOP, 612, 208, 82, 24, kIdBtnChooseColor);
 
-    makeLabel(L"R:", 398, 236, 20, 20);
-    sldR_ = makeSlider(422, 232, 225, 26, kIdSldR, 0, 255);
-    edtR_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 234, 48, 22, kIdEdtR);
+    makeLabel(L"R:", 398, 242, 20, 20);
+    sldR_ = makeSlider(422, 238, 225, 26, kIdSldR, 0, 255);
+    edtR_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 240, 48, 22, kIdEdtR);
 
-    makeLabel(L"G:", 398, 266, 20, 20);
-    sldG_ = makeSlider(422, 262, 225, 26, kIdSldG, 0, 255);
-    edtG_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 264, 48, 22, kIdEdtG);
+    makeLabel(L"G:", 398, 272, 20, 20);
+    sldG_ = makeSlider(422, 268, 225, 26, kIdSldG, 0, 255);
+    edtG_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 270, 48, 22, kIdEdtG);
 
-    makeLabel(L"B:", 398, 296, 20, 20);
-    sldB_ = makeSlider(422, 292, 225, 26, kIdSldB, 0, 255);
-    edtB_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 294, 48, 22, kIdEdtB);
+    makeLabel(L"B:", 398, 302, 20, 20);
+    sldB_ = makeSlider(422, 298, 225, 26, kIdSldB, 0, 255);
+    edtB_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 300, 48, 22, kIdEdtB);
 
-    makeLabel(L"背景透明度:", 398, 334, 80, 20);
-    sldBgAlpha_ = makeSlider(482, 330, 190, 26, kIdSldBgAlpha, 10, 100);
-    lblBgAlpha_ = makeLabel(L"78%", 680, 334, 60, 20);
+    makeLabel(L"背景透明度:", 398, 340, 100, 20);
+    sldBgAlpha_ = makeSlider(500, 336, 175, 26, kIdSldBgAlpha, 10, 100);
+    lblBgAlpha_ = makeLabel(L"78%", 682, 340, 60, 20);
 
-    makeLabel(L"外边框粗细:", 398, 368, 80, 20);
-    sldBorderWidth_ = makeSlider(482, 364, 190, 26, kIdSldBorderWidth, 0, 30);
-    lblBorderWidth_ = makeLabel(L"1.0dp", 680, 368, 60, 20);
+    makeLabel(L"外边框粗细:", 398, 372, 100, 20);
+    sldBorderWidth_ = makeSlider(500, 368, 175, 26, kIdSldBorderWidth, 0, 30);
+    lblBorderWidth_ = makeLabel(L"1.0dp", 682, 372, 60, 20);
 
-    makeLabel(L"格框透明度:", 398, 402, 80, 20);
-    sldGridAlpha_ = makeSlider(482, 398, 190, 26, kIdSldGridAlpha, 0, 50);
-    lblGridAlpha_ = makeLabel(L"8%", 680, 402, 60, 20);
+    makeLabel(L"格框透明度:", 398, 404, 100, 20);
+    sldGridAlpha_ = makeSlider(500, 400, 175, 26, kIdSldGridAlpha, 0, 50);
+    lblGridAlpha_ = makeLabel(L"8%", 682, 404, 60, 20);
 
-    makeLabel(L"卡片圆角:", 398, 436, 80, 20);
-    sldBorderRadius_ = makeSlider(482, 432, 190, 26, kIdSldBorderRadius, 0, 99);
-    lblBorderRadius_ = makeLabel(L"99dp", 680, 436, 60, 20);
+    makeLabel(L"卡片圆角:", 398, 436, 100, 20);
+    sldBorderRadius_ = makeSlider(500, 432, 175, 26, kIdSldBorderRadius, 0, 99);
+    lblBorderRadius_ = makeLabel(L"99dp", 682, 436, 60, 20);
 
-    makeLabel(L"圆点直径:", 398, 470, 80, 20);
-    sldDotSize_ = makeSlider(482, 466, 190, 26, kIdSldDotSize, 4, 16);
-    lblDotSize_ = makeLabel(L"8dp", 680, 470, 60, 20);
+    makeLabel(L"圆点直径:", 398, 468, 100, 20);
+    sldDotSize_ = makeSlider(500, 464, 175, 26, kIdSldDotSize, 4, 16);
+    lblDotSize_ = makeLabel(L"8dp", 682, 468, 60, 20);
 
-    makeLabel(L"图标圆角:", 398, 504, 80, 20);
-    sldIconRadius_ = makeSlider(482, 500, 190, 26, kIdSldIconRadius, 2, 20);
-    lblIconRadius_ = makeLabel(L"10dp", 680, 504, 60, 20);
+    makeLabel(L"图标圆角:", 398, 500, 100, 20);
+    sldIconRadius_ = makeSlider(500, 496, 175, 26, kIdSldIconRadius, 2, 20);
+    lblIconRadius_ = makeLabel(L"10dp", 682, 500, 60, 20);
 }
 
 void SettingsDialog::PopulateFromConfig(const std::string& selectBoxId) {
@@ -474,6 +480,12 @@ void SettingsDialog::PopulateBoxControls() {
     LRESULT fontIdx = ::SendMessageW(cmbFontFamily_, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
                                      reinterpret_cast<LPARAM>(wFont.c_str()));
     ::SendMessageW(cmbFontFamily_, CB_SETCURSEL, fontIdx != CB_ERR ? fontIdx : 0, 0);
+
+    if (box->customFontFile.empty()) {
+        ::SetWindowTextW(lblCustomFont_, L"(使用系统字体)");
+    } else {
+        ::SetWindowTextW(lblCustomFont_, PathUtils::Utf8ToWide(box->customFontFile).c_str());
+    }
 
     ::SendMessageW(sldFontSize_, TBM_SETPOS, TRUE, std::clamp(box->fontSize, 10, 24));
     ::SendMessageW(cmbFontWeight_, CB_SETCURSEL, box->fontWeight >= 600 ? 1 : 0, 0);
@@ -823,12 +835,44 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                         ::SendMessageW(cmbFontFamily_, CB_GETLBTEXT, fIdx, reinterpret_cast<LPARAM>(fBuf));
                         box->fontFamily = PathUtils::WideToUtf8(fBuf);
                     }
+                    if (id == kIdCmbFontFamily) {
+                        box->customFontFile.clear();
+                        ::SetWindowTextW(lblCustomFont_, L"(使用系统字体)");
+                    }
 
                     int wIdx = static_cast<int>(::SendMessageW(cmbFontWeight_, CB_GETCURSEL, 0, 0));
                     box->fontWeight = (wIdx == 1) ? 700 : 400;
 
                     configManager_.UpdateBoxConfig(*box);
                     if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+                }
+                return 0;
+            }
+            if (id == kIdBtnImportFont && code == BN_CLICKED) {
+                wchar_t fileBuf[MAX_PATH]{};
+                OPENFILENAMEW ofn{};
+                ofn.lStructSize = sizeof(ofn);
+                ofn.hwndOwner = hwnd_;
+                ofn.lpstrFilter = L"字体文件 (*.ttf;*.otf)\0*.ttf;*.otf\0";
+                ofn.lpstrFile = fileBuf;
+                ofn.nMaxFile = ARRAYSIZE(fileBuf);
+                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+                if (::GetOpenFileNameW(&ofn)) {
+                    std::string storedFilename;
+                    std::wstring familyName;
+                    std::wstring err;
+                    if (FontLoader::Instance().ImportFontFile(fileBuf, storedFilename, familyName, err)) {
+                        AppConfig cfg = configManager_.GetConfigCopy();
+                        TileBoxConfig* box = GetSelectedBox(cfg);
+                        if (box != nullptr) {
+                            box->customFontFile = storedFilename;
+                            configManager_.UpdateBoxConfig(*box);
+                            if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+                            ::SetWindowTextW(lblCustomFont_, PathUtils::Utf8ToWide(storedFilename).c_str());
+                        }
+                    } else {
+                        ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 字体导入失败", MB_OK | MB_ICONWARNING);
+                    }
                 }
                 return 0;
             }

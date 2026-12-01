@@ -2,10 +2,12 @@
 #include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
 #include "shell/IconCache.h"
+#include "ui/FontLoader.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
 #include <shellapi.h>
+#include <wtsapi32.h>
 
 namespace flextile {
 
@@ -74,9 +76,17 @@ bool DesktopManager::Initialize(ConfigLoadStatus loadStatus) {
     });
 
     MonitorManager::Instance().Refresh();
+    FontLoader::Instance().SetDataDir(configManager_.GetDataDir());
     IconCache::Instance().Start();
     CreateTileWindows();
     UpdateGlobalHotkey();
+
+    if (HMODULE wts = ::LoadLibraryW(L"wtsapi32.dll")) {
+        using WtsRegFn = BOOL(WINAPI*)(HWND, DWORD);
+        if (auto regFn = reinterpret_cast<WtsRegFn>(::GetProcAddress(wts, "WTSRegisterSessionNotification"))) {
+            regFn(msgHwnd_, NOTIFY_FOR_THIS_SESSION);
+        }
+    }
 
     winEventHook_.reset(::SetWinEventHook(
         EVENT_SYSTEM_FOREGROUND,
@@ -111,9 +121,16 @@ void DesktopManager::Shutdown() {
 
     tiles_.clear();
     IconCache::Instance().Shutdown();
+    FontLoader::Instance().ClearCache();
     RemoveTrayIcon();
 
     if (msgHwnd_ != nullptr) {
+        if (HMODULE wts = ::GetModuleHandleW(L"wtsapi32.dll")) {
+            using WtsUnregFn = BOOL(WINAPI*)(HWND);
+            if (auto unregFn = reinterpret_cast<WtsUnregFn>(::GetProcAddress(wts, "WTSUnRegisterSessionNotification"))) {
+                unregFn(msgHwnd_);
+            }
+        }
         ::DestroyWindow(msgHwnd_);
         msgHwnd_ = nullptr;
     }
@@ -542,6 +559,33 @@ LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             for (auto& tile : tiles_) {
                 if (tile) {
                     tile->RelocateToValidMonitor();
+                }
+            }
+            return 0;
+
+        case WM_POWERBROADCAST:
+            if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+                Logger::Info(L"WM_POWERBROADCAST resume received; refreshing monitors and tile Z-order");
+                MonitorManager::Instance().Refresh();
+                for (auto& tile : tiles_) {
+                    if (tile && tile->IsVisible()) {
+                        tile->RelocateToValidMonitor();
+                        tile->SendToDesktopBottom();
+                        ::InvalidateRect(tile->GetHwnd(), nullptr, FALSE);
+                    }
+                }
+            }
+            return TRUE;
+
+        case WM_WTSSESSION_CHANGE:
+            if (wParam == WTS_SESSION_UNLOCK || wParam == WTS_REMOTE_CONNECT || wParam == WTS_CONSOLE_CONNECT) {
+                Logger::Info(L"WM_WTSSESSION_CHANGE unlock/connect received; restoring tile Z-order and repainting");
+                MonitorManager::Instance().Refresh();
+                for (auto& tile : tiles_) {
+                    if (tile && tile->IsVisible()) {
+                        tile->SendToDesktopBottom();
+                        ::InvalidateRect(tile->GetHwnd(), nullptr, FALSE);
+                    }
                 }
             }
             return 0;

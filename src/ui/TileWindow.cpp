@@ -1,6 +1,7 @@
 #include "ui/TileWindow.h"
 #include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
+#include "ui/FontLoader.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
@@ -570,6 +571,15 @@ void TileWindow::Render() {
 void TileWindow::RenderCollapsed(float w, float h) {
     auto dwrite = GraphicsContext::Instance().GetDWriteFactory();
     std::wstring fontName = PathUtils::Utf8ToWide(config_.fontFamily);
+    ComPtr<IDWriteFontCollection1> customFontCol;
+    if (!config_.customFontFile.empty()) {
+        std::wstring customFamily;
+        if (FontLoader::Instance().ResolveCustomFont(config_.customFontFile, customFamily, customFontCol)) {
+            fontName = std::move(customFamily);
+        }
+    }
+    IDWriteFontCollection* fontColPtr = customFontCol.Get();
+    DWRITE_FONT_WEIGHT fontWeight = static_cast<DWRITE_FONT_WEIGHT>(config_.fontWeight);
     std::wstring title = PathUtils::Utf8ToWide(config_.name);
     float iconR = static_cast<float>(std::min(config_.iconRadius, 12));
 
@@ -600,8 +610,8 @@ void TileWindow::RenderCollapsed(float w, float h) {
 
         if (dwrite) {
             ComPtr<IDWriteTextFormat> fmt;
-            dwrite->CreateTextFormat(fontName.c_str(), nullptr,
-                                     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
+                                     fontWeight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                      11.0f, L"zh-CN", &fmt);
             if (fmt) {
                 fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -628,8 +638,8 @@ void TileWindow::RenderCollapsed(float w, float h) {
 
         if (dwrite) {
             ComPtr<IDWriteTextFormat> fmt;
-            dwrite->CreateTextFormat(fontName.c_str(), nullptr,
-                                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
+                                     fontWeight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                      12.0f, L"zh-CN", &fmt);
             if (fmt) {
                 fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
@@ -681,8 +691,8 @@ void TileWindow::RenderCollapsed(float w, float h) {
         }
         if (dwrite) {
             ComPtr<IDWriteTextFormat> fmt;
-            dwrite->CreateTextFormat(fontName.c_str(), nullptr,
-                                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
+                                     fontWeight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                      12.0f, L"zh-CN", &fmt);
             if (fmt) {
                 fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -741,8 +751,8 @@ void TileWindow::RenderCollapsed(float w, float h) {
 
         if (dwrite) {
             ComPtr<IDWriteTextFormat> fmt;
-            dwrite->CreateTextFormat(fontName.c_str(), nullptr,
-                                     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+            dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
+                                     fontWeight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                      static_cast<float>(config_.fontSize), L"zh-CN", &fmt);
             if (fmt) {
                 fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -777,6 +787,15 @@ void TileWindow::RenderCollapsed(float w, float h) {
 void TileWindow::RenderExpanded(float w, float h) {
     auto dwrite = GraphicsContext::Instance().GetDWriteFactory();
     std::wstring fontName = PathUtils::Utf8ToWide(config_.fontFamily);
+    ComPtr<IDWriteFontCollection1> customFontCol;
+    if (!config_.customFontFile.empty()) {
+        std::wstring customFamily;
+        if (FontLoader::Instance().ResolveCustomFont(config_.customFontFile, customFamily, customFontCol)) {
+            fontName = std::move(customFamily);
+        }
+    }
+    IDWriteFontCollection* fontColPtr = customFontCol.Get();
+    DWRITE_FONT_WEIGHT fontWeight = static_cast<DWRITE_FONT_WEIGHT>(config_.fontWeight);
     std::wstring title = PathUtils::Utf8ToWide(config_.name);
 
     ComPtr<ID2D1SolidColorBrush> dotBrush;
@@ -805,8 +824,8 @@ void TileWindow::RenderExpanded(float w, float h) {
 
     if (dwrite) {
         ComPtr<IDWriteTextFormat> hdrFmt;
-        dwrite->CreateTextFormat(fontName.c_str(), nullptr,
-                                 DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+        dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
+                                 fontWeight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                  13.0f, L"zh-CN", &hdrFmt);
         if (hdrFmt) {
             hdrFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -830,7 +849,7 @@ void TileWindow::RenderExpanded(float w, float h) {
 
     ComPtr<IDWriteTextFormat> itemFmt;
     if (dwrite) {
-        dwrite->CreateTextFormat(fontName.c_str(), nullptr,
+        dwrite->CreateTextFormat(fontName.c_str(), fontColPtr,
                                  DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
                                  11.0f, L"zh-CN", &itemFmt);
         if (itemFmt) {

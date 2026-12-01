@@ -35,6 +35,7 @@ struct TileBoxConfig {
     int iconRadius = 10;
     int dotSize = 8;
     std::string fontFamily = "Segoe UI";
+    std::string customFontFile;
     int fontSize = 13;
     int fontWeight = 600;
     std::vector<TileItemConfig> items;

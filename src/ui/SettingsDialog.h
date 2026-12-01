@@ -89,6 +89,8 @@ private:
     HWND btnApplyAll_ = nullptr;
 
     HWND cmbFontFamily_ = nullptr;
+    HWND btnImportFont_ = nullptr;
+    HWND lblCustomFont_ = nullptr;
     HWND sldFontSize_ = nullptr;
     HWND lblFontSize_ = nullptr;
     HWND cmbFontWeight_ = nullptr;

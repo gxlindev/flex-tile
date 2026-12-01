@@ -181,6 +181,7 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
             box.iconRadius = std::clamp(b.value("iconRadius", 10), 0, 24);
             box.dotSize = std::clamp(b.value("dotSize", 8), 4, 20);
             box.fontFamily = b.value("fontFamily", "Segoe UI");
+            box.customFontFile = b.value("customFontFile", "");
             box.fontSize = std::clamp(b.value("fontSize", 13), 8, 32);
             box.fontWeight = std::clamp(b.value("fontWeight", 600), 100, 900);
 
@@ -240,6 +241,7 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["iconRadius"] = b.iconRadius;
         jb["dotSize"] = b.dotSize;
         jb["fontFamily"] = b.fontFamily;
+        jb["customFontFile"] = b.customFontFile;
         jb["fontSize"] = b.fontSize;
         jb["fontWeight"] = b.fontWeight;
 
