@@ -1,0 +1,394 @@
+#include "core/DesktopManager.h"
+#include "graphics/GraphicsContext.h"
+#include "utils/Logger.h"
+#include "utils/PathUtils.h"
+
+#include <shellapi.h>
+
+namespace flextile {
+
+namespace {
+
+constexpr wchar_t kMsgWindowClass[] = L"flextile_MessageWindow";
+
+enum TrayMenuCmd : UINT {
+    kCmdToggleTiles = 1001,
+    kCmdToggleHotkey = 1002,
+    kCmdOpenDataDir = 1003,
+    kCmdExit = 1004
+};
+
+} // namespace
+
+DesktopManager* DesktopManager::s_instance_ = nullptr;
+
+DesktopManager::DesktopManager(HINSTANCE hInstance, ConfigManager& configManager, UINT activateInstanceMsg)
+    : hInstance_(hInstance),
+      configManager_(configManager),
+      activateInstanceMsg_(activateInstanceMsg) {
+    s_instance_ = this;
+}
+
+DesktopManager::~DesktopManager() {
+    Shutdown();
+    if (s_instance_ == this) {
+        s_instance_ = nullptr;
+    }
+}
+
+bool DesktopManager::Initialize(ConfigLoadStatus loadStatus) {
+    taskbarCreatedMsg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
+
+    if (!CreateMessageWindow()) {
+        return false;
+    }
+
+    configManager_.SetDebounceHostWindow(msgHwnd_, kDebounceSaveTimerId);
+
+    if (!TileWindow::RegisterWindowClass(hInstance_)) {
+        Logger::Error(L"Failed to register TileWindow class");
+        return false;
+    }
+
+    CreateTrayIcon();
+
+    if (loadStatus == ConfigLoadStatus::RestoredFromBackup) {
+        ShowTrayBalloon(L"flex-tile 配置已恢复",
+                        L"检测到 config.json 损坏，已自动从备份 config.json.bak 恢复。",
+                        NIIF_WARNING);
+    } else if (loadStatus == ConfigLoadStatus::RecoveredWithDefault) {
+        ShowTrayBalloon(L"flex-tile 已重置默认配置",
+                        L"配置文件及备份均无法解析，已生成默认配置，原文件已保留为 config.json.corrupt。",
+                        NIIF_WARNING);
+    }
+
+    GraphicsContext::Instance().RegisterDeviceLostCallback([this]() {
+        for (auto& tile : tiles_) {
+            if (tile) {
+                tile->RebuildRenderResources();
+            }
+        }
+    });
+
+    CreateTileWindows();
+    UpdateGlobalHotkey();
+
+    winEventHook_.reset(::SetWinEventHook(
+        EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_FOREGROUND,
+        nullptr,
+        DesktopManager::WinEventProc,
+        0,
+        0,
+        WINEVENT_OUTOFCONTEXT));
+
+    if (!winEventHook_) {
+        Logger::Warning(L"SetWinEventHook failed, err=" + std::to_wstring(::GetLastError()));
+    }
+
+    return true;
+}
+
+void DesktopManager::Shutdown() {
+    winEventHook_.reset();
+
+    if (hotkeyRegistered_ && msgHwnd_ != nullptr) {
+        ::UnregisterHotKey(msgHwnd_, kHotkeyId);
+        hotkeyRegistered_ = false;
+    }
+
+    configManager_.FlushPendingSave();
+
+    tiles_.clear();
+    RemoveTrayIcon();
+
+    if (msgHwnd_ != nullptr) {
+        ::DestroyWindow(msgHwnd_);
+        msgHwnd_ = nullptr;
+    }
+}
+
+bool DesktopManager::CreateMessageWindow() {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DesktopManager::MsgWndProc;
+    wc.hInstance = hInstance_;
+    wc.lpszClassName = kMsgWindowClass;
+    if (::RegisterClassExW(&wc) == 0 && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        Logger::Error(L"RegisterClassExW for message window failed");
+        return false;
+    }
+
+    msgHwnd_ = ::CreateWindowExW(
+        0,
+        kMsgWindowClass,
+        L"flex-tile Message Host",
+        WS_OVERLAPPED,
+        0, 0, 0, 0,
+        nullptr,
+        nullptr,
+        hInstance_,
+        this);
+
+    if (msgHwnd_ == nullptr) {
+        Logger::Error(L"CreateWindowExW for message window failed, err=" + std::to_wstring(::GetLastError()));
+        return false;
+    }
+    return true;
+}
+
+void DesktopManager::CreateTrayIcon() {
+    if (msgHwnd_ == nullptr) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = msgHwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = kTrayCallbackMsg;
+    nid.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(nid.szTip, L"flex-tile (M1 Prototype)");
+
+    if (::Shell_NotifyIconW(NIM_ADD, &nid)) {
+        trayAdded_ = true;
+    } else {
+        Logger::Warning(L"Shell_NotifyIconW(NIM_ADD) failed, err=" + std::to_wstring(::GetLastError()));
+    }
+}
+
+void DesktopManager::RemoveTrayIcon() {
+    if (!trayAdded_ || msgHwnd_ == nullptr) return;
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = msgHwnd_;
+    nid.uID = kTrayIconId;
+    ::Shell_NotifyIconW(NIM_DELETE, &nid);
+    trayAdded_ = false;
+}
+
+void DesktopManager::ShowTrayBalloon(const wchar_t* title, const wchar_t* text, DWORD infoFlags) {
+    if (!trayAdded_ || msgHwnd_ == nullptr) return;
+
+    NOTIFYICONDATAW nid{};
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = msgHwnd_;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = infoFlags;
+    wcsncpy_s(nid.szInfoTitle, title, _TRUNCATE);
+    wcsncpy_s(nid.szInfo, text, _TRUNCATE);
+    ::Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void DesktopManager::ShowTrayContextMenu() {
+    UniqueMenu menu(::CreatePopupMenu());
+    if (!menu) return;
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdToggleTiles,
+                  tilesVisible_ ? L"隐藏所有磁贴" : L"显示所有磁贴");
+    ::AppendMenuW(menu.get(),
+                  MF_STRING | (cfg.global.enableGlobalHotkey ? MF_CHECKED : MF_UNCHECKED),
+                  kCmdToggleHotkey,
+                  (L"启用全局热键 (" + PathUtils::Utf8ToWide(cfg.global.hotkey) + L")").c_str());
+    ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenDataDir, L"打开数据目录");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdExit, L"退出 flex-tile");
+
+    POINT pt{};
+    ::GetCursorPos(&pt);
+    ::SetForegroundWindow(msgHwnd_);
+    ::TrackPopupMenu(menu.get(), TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, msgHwnd_, nullptr);
+    ::PostMessageW(msgHwnd_, WM_NULL, 0, 0);
+}
+
+void DesktopManager::UpdateGlobalHotkey() {
+    if (msgHwnd_ == nullptr) return;
+
+    if (hotkeyRegistered_) {
+        ::UnregisterHotKey(msgHwnd_, kHotkeyId);
+        hotkeyRegistered_ = false;
+    }
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    if (!cfg.global.enableGlobalHotkey) {
+        Logger::Info(L"Global hotkey disabled by configuration");
+        return;
+    }
+
+    ParsedHotkey parsed = ConfigSchema::ParseHotkeyString(cfg.global.hotkey);
+    if (!parsed.valid) {
+        Logger::Warning(L"Invalid hotkey string in config: " + PathUtils::Utf8ToWide(cfg.global.hotkey));
+        return;
+    }
+
+    if (::RegisterHotKey(msgHwnd_, kHotkeyId, parsed.modifiers | MOD_NOREPEAT, parsed.vk)) {
+        hotkeyRegistered_ = true;
+        Logger::Info(L"Registered global hotkey: " + PathUtils::Utf8ToWide(cfg.global.hotkey));
+    } else {
+        DWORD err = ::GetLastError();
+        Logger::Warning(L"RegisterHotKey failed for " + PathUtils::Utf8ToWide(cfg.global.hotkey) +
+                        L", err=" + std::to_wstring(err));
+        ShowTrayBalloon(L"flex-tile 全局热键冲突",
+                        (L"热键 " + PathUtils::Utf8ToWide(cfg.global.hotkey) + L" 已被其他程序占用。").c_str(),
+                        NIIF_WARNING);
+    }
+}
+
+void DesktopManager::ToggleAllTilesVisibility() {
+    tilesVisible_ = !tilesVisible_;
+    for (auto& tile : tiles_) {
+        if (tile) {
+            tile->Show(tilesVisible_);
+        }
+    }
+}
+
+void DesktopManager::ShowAllTiles() {
+    tilesVisible_ = true;
+    for (auto& tile : tiles_) {
+        if (tile) {
+            tile->Show(true);
+        }
+    }
+}
+
+void DesktopManager::CreateTileWindows() {
+    tiles_.clear();
+    AppConfig cfg = configManager_.GetConfigCopy();
+    for (const auto& box : cfg.boxes) {
+        auto tile = std::make_unique<TileWindow>(
+            box,
+            [this](const std::string& boxId, int dpX, int dpY) {
+                configManager_.UpdateBoxPosition(boxId, dpX, dpY);
+            });
+        if (tile->Create(hInstance_)) {
+            tiles_.push_back(std::move(tile));
+        }
+    }
+}
+
+void CALLBACK DesktopManager::WinEventProc(HWINEVENTHOOK /*hook*/, DWORD event, HWND hwnd,
+                                           LONG /*idObject*/, LONG /*idChild*/,
+                                           DWORD /*eventThread*/, DWORD /*eventTime*/) {
+    if (s_instance_ == nullptr || event != EVENT_SYSTEM_FOREGROUND || hwnd == nullptr) {
+        return;
+    }
+
+    wchar_t cls[64]{};
+    if (::GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) > 0) {
+        if (wcscmp(cls, L"Progman") == 0 || wcscmp(cls, L"WorkerW") == 0) {
+            // Desktop became foreground (e.g. click on desktop or Win+D); gently ensure bottom Z-order
+            for (auto& tile : s_instance_->tiles_) {
+                if (tile && tile->IsVisible()) {
+                    tile->SendToDesktopBottom();
+                }
+            }
+        }
+    }
+}
+
+LRESULT CALLBACK DesktopManager::MsgWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    DesktopManager* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        self = static_cast<DesktopManager*>(cs->lpCreateParams);
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        self->msgHwnd_ = hwnd;
+    } else {
+        self = reinterpret_cast<DesktopManager*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+
+    if (self != nullptr) {
+        return self->HandleMessage(msg, wParam, lParam);
+    }
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == activateInstanceMsg_ && activateInstanceMsg_ != 0) {
+        Logger::Info(L"Received single-instance activation message; showing all tiles");
+        ShowAllTiles();
+        return 0;
+    }
+
+    if (msg == taskbarCreatedMsg_ && taskbarCreatedMsg_ != 0) {
+        Logger::Info(L"TaskbarCreated received; rebuilding tray icon and tile Z-order");
+        trayAdded_ = false;
+        CreateTrayIcon();
+        for (auto& tile : tiles_) {
+            if (tile && tile->IsVisible()) {
+                tile->SendToDesktopBottom();
+            }
+        }
+        return 0;
+    }
+
+    switch (msg) {
+        case WM_TIMER:
+            if (wParam == kDebounceSaveTimerId) {
+                configManager_.OnDebounceTimer();
+                return 0;
+            }
+            break;
+
+        case WM_HOTKEY:
+            if (static_cast<int>(wParam) == kHotkeyId) {
+                ToggleAllTilesVisibility();
+                return 0;
+            }
+            break;
+
+        case kTrayCallbackMsg:
+            if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+                ShowTrayContextMenu();
+                return 0;
+            }
+            if (lParam == WM_LBUTTONDBLCLK) {
+                ToggleAllTilesVisibility();
+                return 0;
+            }
+            break;
+
+        case WM_COMMAND:
+            switch (LOWORD(wParam)) {
+                case kCmdToggleTiles:
+                    ToggleAllTilesVisibility();
+                    return 0;
+
+                case kCmdToggleHotkey: {
+                    AppConfig cfg = configManager_.GetConfigCopy();
+                    configManager_.SetEnableGlobalHotkey(!cfg.global.enableGlobalHotkey);
+                    UpdateGlobalHotkey();
+                    return 0;
+                }
+
+                case kCmdOpenDataDir:
+                    ::ShellExecuteW(nullptr, L"open", configManager_.GetDataDir().c_str(),
+                                    nullptr, nullptr, SW_SHOWNORMAL);
+                    return 0;
+
+                case kCmdExit:
+                    ::PostQuitMessage(0);
+                    return 0;
+            }
+            break;
+
+        case WM_QUERYENDSESSION:
+            configManager_.FlushPendingSave();
+            return TRUE;
+
+        case WM_ENDSESSION:
+            if (wParam) {
+                configManager_.FlushPendingSave();
+            }
+            return 0;
+
+        default:
+            break;
+    }
+
+    return ::DefWindowProcW(msgHwnd_, msg, wParam, lParam);
+}
+
+} // namespace flextile

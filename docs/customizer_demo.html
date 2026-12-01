@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>桌面磁贴 - 真实后台托盘与右键唤起设置原型</title>
+<style>
+  * { box-sizing: border-box; user-select: none; margin: 0; padding: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+  body {
+    width: 100vw; height: 100vh; overflow: hidden;
+    background: radial-gradient(circle at 20% 25%, #1e3a5f 0%, #0f172a 58%, #070a10 100%);
+    color: #f8fafc; position: relative;
+  }
+
+  .desktop-area { position: absolute; inset: 0; }
+  .hint {
+    position: absolute; top: 24px; left: 32px;
+    font-size: 12px; color: rgba(255,255,255,0.48); line-height: 1.7; pointer-events: none;
+  }
+
+  /* 模拟 Windows 右下角系统托盘图标 */
+  .system-tray {
+    position: fixed; bottom: 16px; right: 20px;
+    background: rgba(15, 20, 28, 0.85); backdrop-filter: blur(16px);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 10px;
+    padding: 6px 12px; display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: #e2e8f0; cursor: pointer; z-index: 80;
+    box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+  }
+  .system-tray:hover { background: rgba(30, 41, 59, 0.95); border-color: #60a5fa; }
+  .tray-icon { width: 14px; height: 14px; border-radius: 4px; background: linear-gradient(135deg, #3b82f6, #8b5cf6); }
+
+  /* 磁贴右键菜单 */
+  .context-menu {
+    position: fixed; width: 176px; background: rgba(20, 25, 34, 0.96);
+    backdrop-filter: blur(20px); border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 10px; padding: 5px; box-shadow: 0 14px 32px rgba(0,0,0,0.6);
+    z-index: 150; display: none; font-size: 12px;
+  }
+  .ctx-item {
+    padding: 7px 10px; border-radius: 6px; cursor: pointer; color: #e2e8f0;
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .ctx-item:hover { background: #2563eb; color: #fff; }
+  .ctx-sep { height: 1px; background: rgba(255,255,255,0.08); margin: 4px 0; }
+
+  /* 磁贴盒子本体（平时桌面上只有它们，干干净净） */
+  .tile-box {
+    position: absolute; cursor: pointer; overflow: hidden;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.4);
+  }
+  .tile-box.mat-glass { backdrop-filter: blur(22px) saturate(140%); }
+  .tile-box.mat-ghost { background: rgba(255, 255, 255, 0.04) !important; backdrop-filter: blur(8px); box-shadow: none; }
+  .tile-box.mat-solid { backdrop-filter: none; }
+
+  .tile-box.shape-line { width: 230px; height: 42px; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; }
+  .tile-box.shape-1x1 { width: 84px; height: 84px; padding: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+  .tile-box.shape-2x1 { width: 186px; height: 78px; padding: 0 12px; display: flex; align-items: center; justify-content: space-between; }
+  .tile-box.shape-2x2 { width: 164px; height: 164px; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; }
+
+  .tile-box.expanded {
+    width: 330px !important; height: 245px !important; border-radius: 20px !important;
+    padding: 14px !important; display: flex !important; flex-direction: column !important;
+    justify-content: flex-start !important; align-items: stretch !important;
+    z-index: 60; box-shadow: 0 24px 52px rgba(0,0,0,0.65); cursor: default;
+  }
+  .tile-box.expanded .collapsed-view { display: none !important; }
+  .tile-box:not(.expanded) .expanded-view { display: none !important; }
+
+  .collapsed-view { width: 100%; height: 100%; display: inherit; flex-direction: inherit; align-items: inherit; justify-content: inherit; }
+  .left-group { display: flex; align-items: center; gap: 10px; overflow: hidden; }
+  .dot { border-radius: 50%; flex-shrink: 0; }
+  .box-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .count-pill { font-size: 11px; color: rgba(255,255,255,0.65); background: rgba(255,255,255,0.1); padding: 1px 7px; border-radius: 99px; flex-shrink: 0; }
+  .mini-grid { width: 42px; height: 42px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 3px; padding: 4px; background: rgba(0,0,0,0.22); border-radius: 10px; }
+  .mini-grid i { border-radius: 3px; display: block; }
+  .q-icons { display: flex; gap: 6px; }
+  .q-ico { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: bold; color: #fff; }
+  .grid4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; justify-items: center; }
+  .grid4 div { width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: bold; color: #fff; }
+
+  .expanded-view { display: flex; flex-direction: column; height: 100%; }
+  .exp-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.1); }
+  .exp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .exp-item { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 4px; border-radius: 10px; cursor: pointer; transition: transform 0.15s, background 0.15s; }
+  .exp-item:hover { background: rgba(255,255,255,0.1); transform: scale(1.06); }
+  .exp-item .ico { width: 38px; height: 38px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: bold; color: #fff; }
+  .exp-item span { font-size: 11px; color: #e2e8f0; }
+
+  /* 独立弹出的后台设置窗口（默认隐藏，点击托盘或右键磁贴才打开） */
+  .settings-modal {
+    position: fixed; top: 50%; right: 36px; transform: translateY(-50%);
+    width: 400px; max-height: 88vh;
+    background: rgba(16, 20, 28, 0.95); backdrop-filter: blur(26px);
+    border: 1px solid rgba(255,255,255,0.16); border-radius: 16px;
+    padding: 16px; overflow-y: auto; box-shadow: 0 28px 60px rgba(0,0,0,0.75);
+    display: none; flex-direction: column; gap: 10px; z-index: 120;
+  }
+  .settings-modal.open { display: flex; }
+  .settings-modal::-webkit-scrollbar { width: 4px; }
+  .settings-modal::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.16); border-radius: 4px; }
+
+  .modal-header { font-size: 14px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08); }
+  .close-btn {
+    width: 24px; height: 24px; border-radius: 6px; border: none; background: rgba(255,255,255,0.08);
+    color: #cbd5e1; cursor: pointer; font-size: 14px; display: flex; align-items: center; justify-content: center;
+  }
+  .close-btn:hover { background: #ef4444; color: #fff; }
+
+  .section { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; padding: 11px 12px; }
+  .sec-head { font-size: 12px; font-weight: 600; color: #93c5fd; margin-bottom: 9px; display: flex; justify-content: space-between; align-items: center; }
+  .box-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px; }
+  .box-chip { padding: 4px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; gap: 6px; color: #e2e8f0; white-space: nowrap; }
+  .box-chip.active { background: rgba(59, 130, 246, 0.25); border-color: #60a5fa; color: #fff; font-weight: 600; }
+  .box-chip .c-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 12px; color: #cbd5e1; }
+  .row:last-child { margin-bottom: 0; }
+  .row > span:first-child { white-space: nowrap; flex-shrink: 0; }
+  .seg-group { display: flex; background: rgba(0,0,0,0.38); border-radius: 7px; padding: 2px; gap: 2px; }
+  .seg-group button { border: none; background: transparent; color: #94a3b8; font-size: 11px; padding: 4px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
+  .seg-group button.active { background: #3b82f6; color: #fff; font-weight: 600; }
+
+  input[type="text"].std-input, select.std-select { background: rgba(0,0,0,0.4); border: 1px solid rgba(255,255,255,0.15); border-radius: 6px; color: #fff; padding: 4px 8px; font-size: 12px; outline: none; }
+  select.std-select { max-width: 185px; cursor: pointer; }
+  .btn-mini { background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.14); color: #f1f5f9; padding: 4px 10px; border-radius: 6px; font-size: 11px; cursor: pointer; white-space: nowrap; }
+  .btn-primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+
+  .hex-group { display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.35); padding: 2px 6px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.14); }
+  .hex-group input[type="text"] { width: 66px; background: transparent; border: none; color: #fff; font-family: Consolas, monospace; font-size: 12px; outline: none; text-transform: uppercase; }
+  .hex-group input[type="color"] { width: 18px; height: 18px; border: none; background: none; cursor: pointer; }
+  .rgb-line { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 11px; }
+  .rgb-line span { width: 12px; color: #94a3b8; font-weight: bold; }
+  .rgb-line input[type="range"] { flex: 1; accent-color: #3b82f6; }
+  .rgb-line input[type="number"] { width: 44px; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; color: #fff; text-align: center; font-size: 11px; padding: 2px; }
+  .slider-line { margin-bottom: 7px; }
+  .slider-line:last-child { margin-bottom: 0; }
+  .slider-top { display: flex; justify-content: space-between; font-size: 12px; color: #cbd5e1; margin-bottom: 2px; }
+  .slider-top b { font-family: Consolas, monospace; font-weight: 500; color: #fff; }
+  input[type="range"].full { width: 100%; accent-color: #3b82f6; }
+</style>
+</head>
+<body>
+
+  <div class="desktop-area" id="desktop-area">
+    <div class="hint">
+      <b>真实桌面运行态模拟（干净无前端菜单栏）：</b><br>
+      • 平时桌面上<b>只有磁贴盒子</b>，设置面板在后台不占用画面和内存。<br>
+      • <b>右键点击任意磁贴盒子</b> → 选择「自定义此盒子外观与设置」，或点击右下角<b>「系统托盘图标」</b>即可唤起独立设置窗口，调完点 × 关闭。
+    </div>
+  </div>
+
+  <!-- 模拟 Windows 右下角系统托盘 -->
+  <div class="system-tray" id="tray-btn" title="点击打开磁贴管理设置窗口">
+    <span class="tray-icon"></span>
+    <span>托盘：桌面磁贴设置</span>
+  </div>
+
+  <!-- 磁贴右键菜单 -->
+  <div class="context-menu" id="ctx-menu">
+    <div class="ctx-item" id="ctx-customize"><span>🎨 自定义外观与设置...</span></div>
+    <div class="ctx-item" id="ctx-new"><span>➕ 新建磁贴盒子</span></div>
+    <div class="ctx-sep"></div>
+    <div class="ctx-item" id="ctx-delete" style="color:#fca5a5;"><span>🗑️ 移除此磁贴盒子</span></div>
+  </div>
+
+  <!-- 独立弹出的后台设置窗口（默认关闭） -->
+  <div class="settings-modal" id="settings-modal">
+    <div class="modal-header">
+      <span>⚙️ 桌面磁贴自定义设置（独立窗口）</span>
+      <div style="display:flex;gap:6px;">
+        <button class="btn-mini btn-primary" id="add-box-btn">+ 新建</button>
+        <button class="close-btn" id="close-settings-btn" title="关闭并销毁设置窗口">✕</button>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head"><span>1. 交互与动画设置</span></div>
+      <div class="row">
+        <span>展开方式</span>
+        <div class="seg-group" id="trigger-switch">
+          <button class="active" data-trig="click">点击展开</button>
+          <button data-trig="hover">悬停展开</button>
+        </div>
+      </div>
+      <div class="row">
+        <span>动画曲线</span>
+        <div class="seg-group" id="easing-switch">
+          <button class="active" data-ease="cubic-bezier(0.22, 1, 0.36, 1)">平滑缓出</button>
+          <button data-ease="cubic-bezier(0.34, 1.45, 0.64, 1)">微弹回弹</button>
+          <button data-ease="linear">线性匀速</button>
+        </div>
+      </div>
+      <div class="slider-line">
+        <div class="slider-top"><span>动画时长</span><b id="anim-dur-val">260 ms</b></div>
+        <input type="range" class="full" id="anim-dur-slider" min="80" max="600" step="20" value="260">
+      </div>
+      <div class="slider-line" id="hover-delay-row" style="opacity:0.45;">
+        <div class="slider-top"><span>悬停触发延迟</span><b id="hover-delay-val">220 ms</b></div>
+        <input type="range" class="full" id="hover-delay-slider" min="50" max="600" step="10" value="220">
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <span>2. 盒子管理、形态与材质</span>
+        <button class="btn-mini" id="apply-all-btn">样式应用到全部</button>
+      </div>
+      <div class="box-tabs" id="box-tabs"></div>
+      <div class="row">
+        <span>盒子名称</span>
+        <input type="text" class="std-input" id="box-name-input" style="width:185px;">
+      </div>
+      <div class="row">
+        <span>盒子形态</span>
+        <div class="seg-group" id="shape-switch">
+          <button data-shape="line">细长横线</button>
+          <button data-shape="1x1">1×1</button>
+          <button data-shape="2x1">2×1</button>
+          <button data-shape="2x2">2×2</button>
+        </div>
+      </div>
+      <div class="row">
+        <span>盒子材质</span>
+        <div class="seg-group" id="mat-switch">
+          <button data-mat="glass">毛玻璃</button>
+          <button data-mat="ghost">极简线框</button>
+          <button data-mat="solid">纯色卡片</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <span>3. 盒子名称字体 (Typography)</span>
+        <label class="btn-mini btn-primary" style="cursor:pointer;">
+          导入 .ttf / .otf
+          <input type="file" id="ttf-uploader" accept=".ttf,.otf,.woff" style="display:none;">
+        </label>
+      </div>
+      <div class="row">
+        <span>font-family</span>
+        <select class="std-select" id="font-family-select">
+          <option value="'Segoe UI', sans-serif">Segoe UI (默认)</option>
+          <option value="'Microsoft YaHei', sans-serif">微软雅黑</option>
+          <option value="'Consolas', monospace">Consolas (等宽)</option>
+          <option value="'KaiTi', serif">楷体 (KaiTi)</option>
+        </select>
+      </div>
+      <div class="slider-line">
+        <div class="slider-top"><span>font-size</span><b id="fs-val">13 px</b></div>
+        <input type="range" class="full" id="fs-slider" min="10" max="24" value="13">
+      </div>
+      <div class="row">
+        <span>font-weight</span>
+        <div class="seg-group" id="weight-switch">
+          <button data-w="400">常规 (400)</button>
+          <button data-w="700">加粗 (700)</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head">
+        <span>4. 独立色彩 (RGB / HEX)</span>
+        <div class="seg-group" id="color-target-tabs">
+          <button class="active" data-ct="bg">盒子底色</button>
+          <button data-ct="text">字体 color</button>
+          <button data-ct="acc">圆点强调色</button>
+        </div>
+      </div>
+      <div class="row">
+        <span>HEX 色值</span>
+        <div class="hex-group">
+          <input type="color" id="color-picker">
+          <input type="text" id="hex-input" maxlength="7">
+        </div>
+      </div>
+      <div class="rgb-line"><span>R</span><input type="range" id="r-s" min="0" max="255"><input type="number" id="r-n" min="0" max="255"></div>
+      <div class="rgb-line"><span>G</span><input type="range" id="g-s" min="0" max="255"><input type="number" id="g-n" min="0" max="255"></div>
+      <div class="rgb-line"><span>B</span><input type="range" id="b-s" min="0" max="255"><input type="number" id="b-n" min="0" max="255"></div>
+      <div class="slider-line" style="margin-top:6px;">
+        <div class="slider-top"><span>背景不透明度</span><b id="alpha-val">78%</b></div>
+        <input type="range" class="full" id="alpha-slider" min="10" max="100" value="78">
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="sec-head"><span>5. 边框与圆大小</span></div>
+      <div class="slider-line">
+        <div class="slider-top"><span>外边框粗细 (Border)</span><b id="bw-val">1 px</b></div>
+        <input type="range" class="full" id="bw-slider" min="0" max="3" step="0.5" value="1">
+      </div>
+      <div class="slider-line">
+        <div class="slider-top"><span>盒子圆角 (Border-Radius)</span><b id="br-val">99 px</b></div>
+        <input type="range" class="full" id="br-slider" min="0" max="99" value="99">
+      </div>
+      <div class="slider-line">
+        <div class="slider-top"><span>指示圆点大小 (Dot Size)</span><b id="dot-val">8 px</b></div>
+        <input type="range" class="full" id="dot-slider" min="4" max="16" value="8">
+      </div>
+    </div>
+  </div>
+
+<script>
+  const globalConfig = { triggerMode: 'click', animDuration: 260, animEasing: 'cubic-bezier(0.22, 1, 0.36, 1)', hoverDelay: 220 };
+  let boxes = [
+    { id: 'box_1', name: '开发与工程工具', shape: 'line', material: 'glass', x: 60, y: 110, count: 6, bg: { r: 28, g: 32, b: 40 }, alpha: 0.78, text: { r: 248, g: 250, b: 252 }, acc: { r: 96, g: 165, b: 250 }, fontFamily: "'Segoe UI', sans-serif", fontSize: 13, fontWeight: '700', borderWidth: 1, borderRadius: 99, dotSize: 8 },
+    { id: 'box_2', name: '课程实验资料', shape: 'line', material: 'ghost', x: 60, y: 168, count: 4, bg: { r: 20, g: 44, b: 40 }, alpha: 0.80, text: { r: 167, g: 243, b: 208 }, acc: { r: 52, g: 211, b: 153 }, fontFamily: "'Microsoft YaHei', sans-serif", fontSize: 13, fontWeight: '700', borderWidth: 1, borderRadius: 99, dotSize: 8 },
+    { id: 'box_3', name: '常用软件', shape: '1x1', material: 'glass', x: 60, y: 235, count: 5, bg: { r: 44, g: 28, b: 52 }, alpha: 0.82, text: { r: 243, g: 232, b: 255 }, acc: { r: 192, g: 132, b: 252 }, fontFamily: "'Consolas', monospace", fontSize: 11, fontWeight: '400', borderWidth: 1, borderRadius: 18, dotSize: 6 }
+  ];
+
+  let activeId = 'box_1';
+  let expandedId = null;
+  let colorTarget = 'bg';
+  let hoverTimer = null;
+
+  const getActive = () => boxes.find(b => b.id === activeId) || boxes[0];
+  const toHex = ({ r, g, b }) => '#' + [r, g, b].map(v => Number(v).toString(16).padStart(2, '0')).join('').toUpperCase();
+
+  function openSettingsModal(targetBoxId) {
+    if (targetBoxId) activeId = targetBoxId;
+    document.getElementById('settings-modal').classList.add('open');
+    syncUI();
+  }
+  function closeSettingsModal() {
+    document.getElementById('settings-modal').classList.remove('open');
+  }
+
+  function renderDesktop() {
+    const area = document.getElementById('desktop-area');
+    area.querySelectorAll('.tile-box').forEach(el => el.remove());
+
+    boxes.forEach(box => {
+      const isExp = expandedId === box.id;
+      const el = document.createElement('div');
+      el.className = `tile-box shape-${box.shape} mat-${box.material} ${isExp ? 'expanded' : ''}`;
+      el.style.left = box.x + 'px';
+      el.style.top = box.y + 'px';
+      el.style.background = `rgba(${box.bg.r}, ${box.bg.g}, ${box.bg.b}, ${box.alpha})`;
+      el.style.border = `${box.borderWidth}px solid rgba(255, 255, 255, 0.22)`;
+      el.style.borderRadius = box.borderRadius + 'px';
+      el.style.transition = `width ${globalConfig.animDuration}ms ${globalConfig.animEasing}, height ${globalConfig.animDuration}ms ${globalConfig.animEasing}, border-radius ${globalConfig.animDuration}ms ${globalConfig.animEasing}`;
+
+      const titleStyle = `font-family:${box.fontFamily}; font-size:${box.fontSize}px; font-weight:${box.fontWeight}; color:rgb(${box.text.r},${box.text.g},${box.text.b});`;
+      const dotStyle = `width:${box.dotSize}px; height:${box.dotSize}px; background:rgb(${box.acc.r},${box.acc.g},${box.acc.b}); box-shadow:0 0 8px rgba(${box.acc.r},${box.acc.g},${box.acc.b},0.8);`;
+
+      let collapsedHTML = '';
+      if (box.shape === 'line') collapsedHTML = `<div class="left-group"><span class="dot" style="${dotStyle}"></span><span class="box-title" style="${titleStyle}">${box.name}</span></div><span class="count-pill">${box.count}</span>`;
+      else if (box.shape === '1x1') collapsedHTML = `<div class="mini-grid"><i style="background:#3b82f6;"></i><i style="background:#10b981;"></i><i style="background:#f59e0b;"></i><i style="background:#8b5cf6;"></i></div><span class="box-title" style="${titleStyle}">${box.name}</span>`;
+      else if (box.shape === '2x1') collapsedHTML = `<div class="left-group"><span class="dot" style="${dotStyle}"></span><span class="box-title" style="${titleStyle}">${box.name}</span></div><div class="q-icons"><div class="q-ico" style="background:#2563eb;">C++</div><div class="q-ico" style="background:#7c3aed;">AI</div></div>`;
+      else collapsedHTML = `<div class="left-group"><span class="dot" style="${dotStyle}"></span><span class="box-title" style="${titleStyle}">${box.name}</span></div><div class="grid4"><div style="background:#2563eb;">C++</div><div style="background:#059669;">Git</div><div style="background:#d97706;">Mat</div><div style="background:#7c3aed;">AI</div></div>`;
+
+      el.innerHTML = `
+        <div class="collapsed-view">${collapsedHTML}</div>
+        <div class="expanded-view">
+          <div class="exp-head">
+            <span class="left-group"><span class="dot" style="${dotStyle}"></span><span style="${titleStyle}">${box.name}</span></span>
+            <span style="font-size:11px;color:#94a3b8;">点击空白处收起</span>
+          </div>
+          <div class="exp-grid">
+            <div class="exp-item"><div class="ico" style="background:#2563eb;">C++</div><span>MinGW</span></div>
+            <div class="exp-item"><div class="ico" style="background:#7c3aed;">AI</div><span>Antigravity</span></div>
+            <div class="exp-item"><div class="ico" style="background:#059669;">Git</div><span>Git Bash</span></div>
+            <div class="exp-item"><div class="ico" style="background:#d97706;">M</div><span>MATLAB</span></div>
+          </div>
+        </div>
+      `;
+
+      // 左键点击展开
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        document.getElementById('ctx-menu').style.display = 'none';
+        if (globalConfig.triggerMode === 'click' && expandedId !== box.id) {
+          expandedId = box.id;
+          renderDesktop();
+        }
+      });
+
+      // 右键弹出磁贴菜单
+      el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        activeId = box.id;
+        const menu = document.getElementById('ctx-menu');
+        menu.style.left = e.clientX + 'px';
+        menu.style.top = e.clientY + 'px';
+        menu.style.display = 'block';
+      });
+
+      // 悬停展开
+      el.addEventListener('mouseenter', () => {
+        if (globalConfig.triggerMode !== 'hover') return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => { expandedId = box.id; renderDesktop(); }, globalConfig.hoverDelay);
+      });
+      el.addEventListener('mouseleave', () => {
+        if (globalConfig.triggerMode !== 'hover') return;
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => { if (expandedId === box.id) { expandedId = null; renderDesktop(); } }, 250);
+      });
+
+      area.appendChild(el);
+    });
+  }
+
+  function syncUI() {
+    renderDesktop();
+    const box = getActive();
+    if (!box) return;
+
+    const tabs = document.getElementById('box-tabs');
+    tabs.innerHTML = '';
+    boxes.forEach(b => {
+      const chip = document.createElement('div');
+      chip.className = `box-chip ${b.id === activeId ? 'active' : ''}`;
+      chip.innerHTML = `<span class="c-dot" style="background:rgb(${b.acc.r},${b.acc.g},${b.acc.b})"></span>${b.name}`;
+      chip.onclick = () => { activeId = b.id; syncUI(); };
+      tabs.appendChild(chip);
+    });
+
+    document.getElementById('box-name-input').value = box.name;
+    document.querySelectorAll('#shape-switch button').forEach(btn => btn.classList.toggle('active', btn.dataset.shape === box.shape));
+    document.querySelectorAll('#mat-switch button').forEach(btn => btn.classList.toggle('active', btn.dataset.mat === box.material));
+    document.getElementById('font-family-select').value = box.fontFamily;
+    document.getElementById('fs-slider').value = box.fontSize;
+    document.getElementById('fs-val').textContent = box.fontSize + ' px';
+    document.querySelectorAll('#weight-switch button').forEach(btn => btn.classList.toggle('active', btn.dataset.w === box.fontWeight));
+
+    const c = box[colorTarget];
+    document.getElementById('r-s').value = document.getElementById('r-n').value = c.r;
+    document.getElementById('g-s').value = document.getElementById('g-n').value = c.g;
+    document.getElementById('b-s').value = document.getElementById('b-n').value = c.b;
+    const hex = toHex(c);
+    document.getElementById('hex-input').value = hex;
+    document.getElementById('color-picker').value = hex;
+
+    document.getElementById('alpha-slider').value = Math.round(box.alpha * 100);
+    document.getElementById('alpha-val').textContent = Math.round(box.alpha * 100) + '%';
+    document.getElementById('bw-slider').value = box.borderWidth;
+    document.getElementById('bw-val').textContent = box.borderWidth + ' px';
+    document.getElementById('br-slider').value = box.borderRadius;
+    document.getElementById('br-val').textContent = box.borderRadius + ' px';
+    document.getElementById('dot-slider').value = box.dotSize;
+    document.getElementById('dot-val').textContent = box.dotSize + ' px';
+  }
+
+  // 右键菜单与托盘交互
+  document.getElementById('tray-btn').onclick = () => openSettingsModal();
+  document.getElementById('close-settings-btn').onclick = () => closeSettingsModal();
+  document.getElementById('ctx-customize').onclick = () => { document.getElementById('ctx-menu').style.display = 'none'; openSettingsModal(activeId); };
+  document.getElementById('ctx-new').onclick = () => { document.getElementById('ctx-menu').style.display = 'none'; document.getElementById('add-box-btn').click(); openSettingsModal(activeId); };
+  document.getElementById('ctx-delete').onclick = () => {
+    document.getElementById('ctx-menu').style.display = 'none';
+    if (boxes.length > 1) { boxes = boxes.filter(b => b.id !== activeId); activeId = boxes[0].id; syncUI(); }
+  };
+
+  document.getElementById('desktop-area').addEventListener('click', () => {
+    document.getElementById('ctx-menu').style.display = 'none';
+    if (expandedId) { expandedId = null; renderDesktop(); }
+  });
+
+  // 面板内部事件绑定
+  document.querySelectorAll('#trigger-switch button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#trigger-switch button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      globalConfig.triggerMode = btn.dataset.trig;
+      expandedId = null;
+      document.getElementById('hover-delay-row').style.opacity = globalConfig.triggerMode === 'hover' ? '1' : '0.45';
+      renderDesktop();
+    };
+  });
+  document.querySelectorAll('#easing-switch button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#easing-switch button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      globalConfig.animEasing = btn.dataset.ease;
+      renderDesktop();
+    };
+  });
+  document.getElementById('anim-dur-slider').oninput = (e) => { globalConfig.animDuration = Number(e.target.value); document.getElementById('anim-dur-val').textContent = globalConfig.animDuration + ' ms'; renderDesktop(); };
+  document.getElementById('hover-delay-slider').oninput = (e) => { globalConfig.hoverDelay = Number(e.target.value); document.getElementById('hover-delay-val').textContent = globalConfig.hoverDelay + ' ms'; };
+
+  document.getElementById('box-name-input').oninput = (e) => { getActive().name = e.target.value || '未命名'; syncUI(); };
+  document.querySelectorAll('#shape-switch button').forEach(btn => {
+    btn.onclick = () => { const box = getActive(); box.shape = btn.dataset.shape; box.borderRadius = box.shape === 'line' ? 99 : 18; syncUI(); };
+  });
+  document.querySelectorAll('#mat-switch button').forEach(btn => { btn.onclick = () => { getActive().material = btn.dataset.mat; syncUI(); }; });
+
+  document.getElementById('ttf-uploader').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const fontName = file.name.replace(/\.[^/.]+$/, "");
+    const fontFace = new FontFace(fontName, await file.arrayBuffer());
+    await fontFace.load();
+    document.fonts.add(fontFace);
+    const select = document.getElementById('font-family-select');
+    const opt = document.createElement('option');
+    opt.value = `'${fontName}', sans-serif`; opt.textContent = `[导入] ${fontName}`;
+    select.appendChild(opt); select.value = opt.value;
+    getActive().fontFamily = opt.value; syncUI();
+  };
+
+  document.getElementById('font-family-select').onchange = (e) => { getActive().fontFamily = e.target.value; syncUI(); };
+  document.getElementById('fs-slider').oninput = (e) => { getActive().fontSize = Number(e.target.value); syncUI(); };
+  document.querySelectorAll('#weight-switch button').forEach(btn => { btn.onclick = () => { getActive().fontWeight = btn.dataset.w; syncUI(); }; });
+
+  document.querySelectorAll('#color-target-tabs button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#color-target-tabs button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active'); colorTarget = btn.dataset.ct; syncUI();
+    };
+  });
+
+  ['r', 'g', 'b'].forEach(ch => {
+    document.getElementById(ch + '-s').oninput = (e) => { getActive()[colorTarget][ch] = Number(e.target.value); syncUI(); };
+    document.getElementById(ch + '-n').oninput = (e) => { getActive()[colorTarget][ch] = Math.min(255, Math.max(0, Number(e.target.value) || 0)); syncUI(); };
+  });
+  document.getElementById('color-picker').oninput = (e) => {
+    const h = e.target.value;
+    getActive()[colorTarget] = { r: parseInt(h.slice(1,3),16), g: parseInt(h.slice(3,5),16), b: parseInt(h.slice(5,7),16) }; syncUI();
+  };
+  document.getElementById('hex-input').onchange = (e) => {
+    let h = e.target.value.trim(); if (!h.startsWith('#')) h = '#' + h;
+    if (/^#[0-9A-Fa-f]{6}$/.test(h)) { getActive()[colorTarget] = { r: parseInt(h.slice(1,3),16), g: parseInt(h.slice(3,5),16), b: parseInt(h.slice(5,7),16) }; syncUI(); }
+  };
+
+  document.getElementById('alpha-slider').oninput = (e) => { getActive().alpha = e.target.value / 100; syncUI(); };
+  document.getElementById('bw-slider').oninput = (e) => { getActive().borderWidth = Number(e.target.value); syncUI(); };
+  document.getElementById('br-slider').oninput = (e) => { getActive().borderRadius = Number(e.target.value); syncUI(); };
+  document.getElementById('dot-slider').oninput = (e) => { getActive().dotSize = Number(e.target.value); syncUI(); };
+
+  document.getElementById('add-box-btn').onclick = () => {
+    const idx = boxes.length + 1;
+    boxes.push({ id: 'box_' + Date.now(), name: '新建分组 ' + idx, shape: 'line', material: 'glass', x: 60, y: 290 + (idx - 4) * 52, count: 0, bg: { r: 30, g: 36, b: 48 }, alpha: 0.78, text: { r: 248, g: 250, b: 252 }, acc: { r: 251, g: 146, b: 60 }, fontFamily: "'Segoe UI', sans-serif", fontSize: 13, fontWeight: '700', borderWidth: 1, borderRadius: 99, dotSize: 8 });
+    activeId = boxes[boxes.length - 1].id; syncUI();
+  };
+  document.getElementById('apply-all-btn').onclick = () => {
+    const src = getActive();
+    boxes.forEach(b => {
+      if (b.id === src.id) return;
+      b.material = src.material; b.bg = { ...src.bg }; b.alpha = src.alpha; b.text = { ...src.text }; b.acc = { ...src.acc };
+      b.fontFamily = src.fontFamily; b.fontSize = src.fontSize; b.fontWeight = src.fontWeight;
+      b.borderWidth = src.borderWidth; b.borderRadius = src.borderRadius; b.dotSize = src.dotSize;
+    });
+    syncUI();
+  };
+
+  renderDesktop();
+</script>
+</body>
+</html>

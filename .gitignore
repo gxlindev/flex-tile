@@ -1,0 +1,6 @@
+build/
+*.log
+*.log.1
+*.tmp
+*.bak
+*.corrupt
