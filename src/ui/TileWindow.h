@@ -21,6 +21,7 @@ namespace flextile {
 
 struct TileCallbacks {
     std::function<void(const std::string& boxId, const std::string& monitorId, int dpX, int dpY)> onPlacementChanged;
+    std::function<void(const std::string& boxId, int widthDp, int heightDp)> onSizeChanged;
     std::function<void(const std::string& boxId, const std::vector<TileItemConfig>& addedItems)> onAddItems;
     std::function<void(const std::string& boxId, int fromIndex, int toIndex)> onReorderItem;
     std::function<void(const std::string& boxId, const std::string& itemId, const std::string& newTitle)> onRenameItem;
@@ -102,9 +103,17 @@ private:
     void GetCurrentSizeDp(float& outWidthDp, float& outHeightDp) const;
     int GetMaxScrollDp() const;
 
+    enum class ResizeEdge {
+        None,
+        Right,
+        Bottom,
+        BottomRight
+    };
+
     int DpToPx(int dp) const;
     int PxToDp(int px) const;
     float PxToDpFloat(int px) const;
+    ResizeEdge HitTestResizeEdge(int pxX, int pxY) const;
     int HitTestItem(int pxX, int pxY, bool& outIsCloseBtn) const;
     int ComputeInsertIndex(int pxX, int pxY) const;
     void ShowItemContextMenu(int itemIndex, POINT screenPt);
@@ -134,6 +143,10 @@ private:
 
     bool pointerDown_ = false;
     bool dragging_ = false;
+    bool resizing_ = false;
+    ResizeEdge resizeEdge_ = ResizeEdge::None;
+    int resizeStartW_ = 0;
+    int resizeStartH_ = 0;
     bool draggingItem_ = false;
     int dragItemIndex_ = -1;
     int dragInsertIndex_ = -1;

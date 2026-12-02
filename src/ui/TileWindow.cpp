@@ -108,10 +108,12 @@ void TileWindow::UpdateGlobalConfig(const GlobalConfig& globalConfig) {
 }
 
 void TileWindow::UpdateBoxConfig(const TileBoxConfig& boxConfig) {
-    bool shapeChanged = (config_.shape != boxConfig.shape);
+    bool sizeChanged = (config_.shape != boxConfig.shape ||
+                        config_.width != boxConfig.width ||
+                        config_.height != boxConfig.height);
     config_ = boxConfig;
     if (hwnd_ != nullptr) {
-        if (shapeChanged && !expanded_) {
+        if (sizeChanged && !expanded_) {
             float w = 0.0f, h = 0.0f;
             GetCurrentSizeDp(w, h);
             int pw = DpToPx(static_cast<int>(std::round(w)));
@@ -124,19 +126,8 @@ void TileWindow::UpdateBoxConfig(const TileBoxConfig& boxConfig) {
 }
 
 void TileWindow::GetCollapsedSizeDp(int& outWidthDp, int& outHeightDp) const {
-    if (config_.shape == "1x1") {
-        outWidthDp = 84;
-        outHeightDp = 84;
-    } else if (config_.shape == "2x1") {
-        outWidthDp = 186;
-        outHeightDp = 78;
-    } else if (config_.shape == "2x2") {
-        outWidthDp = 164;
-        outHeightDp = 164;
-    } else {
-        outWidthDp = 230;
-        outHeightDp = 42;
-    }
+    outWidthDp = std::clamp(config_.width, 60, 600);
+    outHeightDp = std::clamp(config_.height, 32, 450);
 }
 
 void TileWindow::GetExpandedSizeDp(int& outWidthDp, int& outHeightDp) const {
@@ -1023,6 +1014,23 @@ void TileWindow::OnAnimationTick() {
     }
 }
 
+TileWindow::ResizeEdge TileWindow::HitTestResizeEdge(int pxX, int pxY) const {
+    if (expanded_ || globalConfig_.lockPosition) {
+        return ResizeEdge::None;
+    }
+    int wDp = 0, hDp = 0;
+    GetCollapsedSizeDp(wDp, hDp);
+    float dpX = PxToDpFloat(pxX);
+    float dpY = PxToDpFloat(pxY);
+    constexpr float kEdgeZoneDp = 8.0f;
+    bool onRight = (dpX >= static_cast<float>(wDp) - kEdgeZoneDp && dpX <= static_cast<float>(wDp) + 2.0f);
+    bool onBottom = (dpY >= static_cast<float>(hDp) - kEdgeZoneDp && dpY <= static_cast<float>(hDp) + 2.0f);
+    if (onRight && onBottom) return ResizeEdge::BottomRight;
+    if (onRight) return ResizeEdge::Right;
+    if (onBottom) return ResizeEdge::Bottom;
+    return ResizeEdge::None;
+}
+
 int TileWindow::HitTestItem(int pxX, int pxY, bool& outIsCloseBtn) const {
     outIsCloseBtn = false;
     float dpX = PxToDpFloat(pxX);
@@ -1286,6 +1294,28 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
 
+        case WM_SETCURSOR: {
+            if (LOWORD(lParam) == HTCLIENT && !expanded_ && !globalConfig_.lockPosition) {
+                POINT pt{};
+                ::GetCursorPos(&pt);
+                ::ScreenToClient(hwnd_, &pt);
+                ResizeEdge edge = resizing_ ? resizeEdge_ : HitTestResizeEdge(pt.x, pt.y);
+                if (edge == ResizeEdge::BottomRight) {
+                    ::SetCursor(::LoadCursorW(nullptr, IDC_SIZENWSE));
+                    return TRUE;
+                }
+                if (edge == ResizeEdge::Right) {
+                    ::SetCursor(::LoadCursorW(nullptr, IDC_SIZEWE));
+                    return TRUE;
+                }
+                if (edge == ResizeEdge::Bottom) {
+                    ::SetCursor(::LoadCursorW(nullptr, IDC_SIZENS));
+                    return TRUE;
+                }
+            }
+            break;
+        }
+
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd_, &ps);
@@ -1330,6 +1360,8 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONDOWN: {
             pointerDown_ = true;
             dragging_ = false;
+            resizing_ = false;
+            resizeEdge_ = ResizeEdge::None;
             draggingItem_ = false;
             dragItemIndex_ = -1;
             dragInsertIndex_ = -1;
@@ -1341,6 +1373,14 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (expanded_) {
                 bool isClose = false;
                 dragItemIndex_ = HitTestItem(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam), isClose);
+            } else {
+                ResizeEdge edge = HitTestResizeEdge(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
+                if (edge != ResizeEdge::None) {
+                    resizing_ = true;
+                    resizeEdge_ = edge;
+                    GetCollapsedSizeDp(resizeStartW_, resizeStartH_);
+                    ::KillTimer(hwnd_, kHoverExpandTimerId);
+                }
             }
             ::SetCapture(hwnd_);
             return 0;
@@ -1374,12 +1414,42 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             draggingItem_ = true;
                         }
                     }
-                    if (draggingItem_) {
+                    if (resizing_) {
+                resizing_ = false;
+                resizeEdge_ = ResizeEdge::None;
+                if (callbacks_.onSizeChanged) {
+                    callbacks_.onSizeChanged(config_.id, config_.width, config_.height);
+                }
+                return 0;
+            }
+
+            if (draggingItem_) {
                         int newInsert = ComputeInsertIndex(GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam));
                         if (newInsert != dragInsertIndex_) {
                             dragInsertIndex_ = newInsert;
                             Render();
                         }
+                    }
+                    return 0;
+                }
+
+                if (resizing_) {
+                    int newW = resizeStartW_;
+                    int newH = resizeStartH_;
+                    if (resizeEdge_ == ResizeEdge::Right || resizeEdge_ == ResizeEdge::BottomRight) {
+                        newW = std::clamp(resizeStartW_ + PxToDp(dx), 60, 600);
+                    }
+                    if (resizeEdge_ == ResizeEdge::Bottom || resizeEdge_ == ResizeEdge::BottomRight) {
+                        newH = std::clamp(resizeStartH_ + PxToDp(dy), 32, 450);
+                    }
+                    if (newW != config_.width || newH != config_.height) {
+                        config_.width = newW;
+                        config_.height = newH;
+                        int pw = DpToPx(newW);
+                        int ph = DpToPx(newH);
+                        ::SetWindowPos(hwnd_, nullptr, 0, 0, pw, ph, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                        ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+                        Render();
                     }
                     return 0;
                 }
@@ -1444,6 +1514,15 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             pointerDown_ = false;
             if (::GetCapture() == hwnd_) {
                 ::ReleaseCapture();
+            }
+
+            if (resizing_) {
+                resizing_ = false;
+                resizeEdge_ = ResizeEdge::None;
+                if (callbacks_.onSizeChanged) {
+                    callbacks_.onSizeChanged(config_.id, config_.width, config_.height);
+                }
+                return 0;
             }
 
             if (draggingItem_) {
@@ -1514,6 +1593,8 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_CAPTURECHANGED:
             pointerDown_ = false;
             dragging_ = false;
+            resizing_ = false;
+            resizeEdge_ = ResizeEdge::None;
             draggingItem_ = false;
             dragItemIndex_ = -1;
             dragInsertIndex_ = -1;

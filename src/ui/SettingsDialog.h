@@ -2,11 +2,15 @@
 
 #include "core/ConfigManager.h"
 #include "core/ConfigSchema.h"
+#include "utils/RaiiWrappers.h"
 
+#include <d2d1_1.h>
+#include <dwrite_3.h>
 #include <windows.h>
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace flextile {
 
@@ -38,14 +42,105 @@ public:
     static bool RegisterWindowClass(HINSTANCE hInstance);
 
 private:
+    enum class WidgetKind {
+        None,
+        Button,
+        PrimaryButton,
+        DangerButton,
+        SegButton,
+        Toggle,
+        BoxChip,
+        Slider,
+        FontDropdown,
+        ColorSwatch
+    };
+
+    enum WidgetId : int {
+        kW_None = 0,
+        kW_ToggleHotkey = 10,
+        kW_ApplyHotkey = 11,
+        kW_TrigClick = 12,
+        kW_TrigHover = 13,
+        kW_EaseOut = 14,
+        kW_EaseSpring = 15,
+        kW_EaseLinear = 16,
+        kW_SldAnimDur = 17,
+        kW_SldHoverDelay = 18,
+        kW_ToggleLockPos = 19,
+        kW_ToggleAutoStart = 20,
+
+        kW_ApplyAll = 30,
+        kW_NewBox = 31,
+        kW_RenameBox = 32,
+        kW_DeleteBox = 33,
+        kW_ShapeLine = 34,
+        kW_Shape1x1 = 35,
+        kW_Shape2x1 = 36,
+        kW_Shape2x2 = 37,
+        kW_MatGlass = 38,
+        kW_MatGhost = 39,
+        kW_MatSolid = 40,
+
+        kW_ImportFont = 50,
+        kW_FontDropdown = 51,
+        kW_SldFontSize = 52,
+        kW_Weight400 = 53,
+        kW_Weight700 = 54,
+
+        kW_ColorTargetBg = 60,
+        kW_ColorTargetText = 61,
+        kW_ColorTargetAcc = 62,
+        kW_ColorTargetBorder = 63,
+        kW_ChooseColor = 64,
+        kW_SldR = 65,
+        kW_SldG = 66,
+        kW_SldB = 67,
+        kW_SldBgAlpha = 68,
+
+        kW_SldBorderWidth = 70,
+        kW_SldGridAlpha = 71,
+        kW_SldBorderRadius = 72,
+        kW_SldDotSize = 73,
+        kW_SldIconRadius = 74,
+        kW_SldBoxWidth = 75,
+        kW_SldBoxHeight = 76,
+
+        kW_BoxChipBase = 1000
+    };
+
+    struct Widget {
+        int id = 0;
+        WidgetKind kind = WidgetKind::None;
+        D2D1_RECT_F rect{};
+        std::wstring label;
+        bool active = false;
+        bool checked = false;
+        bool dimmed = false;
+        int minVal = 0;
+        int maxVal = 100;
+        int curVal = 0;
+        D2D1_COLOR_F dotColor{};
+        std::string extraId;
+    };
+
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
-    void CreateControls();
-    void PopulateFromConfig(const std::string& selectBoxId);
-    void PopulateBoxControls();
-    void PopulateColorControls();
-    void UpdateValueLabels();
+    void InitD2D();
+    void ReleaseD2D();
+    void CreateEditControls();
+    void LayoutEditControls();
+    void RebuildWidgets();
+    void Render();
+
+    void SyncEditsFromConfig();
+    void UpdateSliderValue(int widgetId, int newVal);
+    void OnWidgetClicked(const Widget& w);
+    void ShowFontMenu(const D2D1_RECT_F& anchorDp);
+
+    int HitTestWidget(float dpX, float dpY) const;
+    float PxToDp(int px) const;
+    int DpToPx(float dp) const;
 
     TileBoxConfig* GetSelectedBox(AppConfig& cfg);
     std::string& GetActiveColorField(TileBoxConfig& box);
@@ -53,62 +148,33 @@ private:
 
     static bool ParseHexRgb(const std::string& hex, int& r, int& g, int& b);
     static std::string FormatHexRgb(int r, int g, int b);
+    static D2D1_COLOR_F HexToD2D(const std::string& hex, float alpha = 1.0f);
     static bool PromptBoxName(HWND owner, const std::wstring& title, const std::wstring& initial, std::wstring& outName);
 
     ConfigManager& configManager_;
     SettingsCallbacks callbacks_;
     HINSTANCE hInstance_ = nullptr;
     HWND hwnd_ = nullptr;
-    HFONT uiFont_ = nullptr;
-    HBRUSH swatchBrush_ = nullptr;
-    COLORREF swatchColor_ = RGB(28, 32, 40);
+    UINT dpi_ = 96;
+
+    ComPtr<ID2D1HwndRenderTarget> renderTarget_;
+    HFONT editFont_ = nullptr;
+    HBRUSH editBgBrush_ = nullptr;
+
+    HWND edtHotkey_ = nullptr;
+    HWND edtHex_ = nullptr;
+    HWND edtR_ = nullptr;
+    HWND edtG_ = nullptr;
+    HWND edtB_ = nullptr;
 
     bool updatingControls_ = false;
     std::string selectedBoxId_;
     int colorTargetIndex_ = 0; // 0: bgColor, 1: textColor, 2: accentColor, 3: borderColor
 
-    // Control handles
-    HWND chkEnableHotkey_ = nullptr;
-    HWND edtHotkey_ = nullptr;
-    HWND btnApplyHotkey_ = nullptr;
-    HWND cmbTriggerMode_ = nullptr;
-    HWND sldHoverDelay_ = nullptr;
-    HWND lblHoverDelay_ = nullptr;
-    HWND sldAnimDur_ = nullptr;
-    HWND lblAnimDur_ = nullptr;
-    HWND cmbEasing_ = nullptr;
-    HWND chkLockPos_ = nullptr;
-    HWND chkAutoStart_ = nullptr;
-
-    HWND cmbBoxSelect_ = nullptr;
-    HWND btnNewBox_ = nullptr;
-    HWND btnRenameBox_ = nullptr;
-    HWND btnDeleteBox_ = nullptr;
-    HWND cmbShape_ = nullptr;
-    HWND cmbMaterial_ = nullptr;
-    HWND btnApplyAll_ = nullptr;
-
-    HWND cmbFontFamily_ = nullptr;
-    HWND btnImportFont_ = nullptr;
-    HWND lblCustomFont_ = nullptr;
-    HWND sldFontSize_ = nullptr;
-    HWND lblFontSize_ = nullptr;
-    HWND cmbFontWeight_ = nullptr;
-
-    HWND cmbColorTarget_ = nullptr;
-    HWND edtHex_ = nullptr;
-    HWND btnChooseColor_ = nullptr;
-    HWND stcColorSwatch_ = nullptr;
-    HWND sldR_ = nullptr, edtR_ = nullptr;
-    HWND sldG_ = nullptr, edtG_ = nullptr;
-    HWND sldB_ = nullptr, edtB_ = nullptr;
-
-    HWND sldBgAlpha_ = nullptr, lblBgAlpha_ = nullptr;
-    HWND sldBorderWidth_ = nullptr, lblBorderWidth_ = nullptr;
-    HWND sldGridAlpha_ = nullptr, lblGridAlpha_ = nullptr;
-    HWND sldBorderRadius_ = nullptr, lblBorderRadius_ = nullptr;
-    HWND sldDotSize_ = nullptr, lblDotSize_ = nullptr;
-    HWND sldIconRadius_ = nullptr, lblIconRadius_ = nullptr;
+    int hoveredWidgetId_ = kW_None;
+    int draggingSliderId_ = kW_None;
+    float chipsBottomY_ = 436.0f;
+    std::vector<Widget> widgets_;
 };
 
 } // namespace flextile

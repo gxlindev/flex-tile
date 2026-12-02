@@ -31,6 +31,22 @@ std::string TrimAscii(const std::string& s) {
 
 } // namespace
 
+void ConfigSchema::GetDefaultSizeForShape(const std::string& shape, int& outWidth, int& outHeight) {
+    if (shape == "1x1") {
+        outWidth = 84;
+        outHeight = 84;
+    } else if (shape == "2x1") {
+        outWidth = 186;
+        outHeight = 78;
+    } else if (shape == "2x2") {
+        outWidth = 164;
+        outHeight = 164;
+    } else {
+        outWidth = 230;
+        outHeight = 42;
+    }
+}
+
 AppConfig ConfigSchema::CreateDefault() {
     AppConfig cfg;
     cfg.schemaVersion = kCurrentSchemaVersion;
@@ -68,6 +84,8 @@ AppConfig ConfigSchema::CreateDefault() {
     oneByOneBox.monitorId = "DISPLAY1";
     oneByOneBox.x = 60;
     oneByOneBox.y = 145;
+    oneByOneBox.width = 84;
+    oneByOneBox.height = 84;
     oneByOneBox.borderRadius = 18;
     oneByOneBox.accentColor = "#34D399";
     oneByOneBox.items = {
@@ -85,6 +103,8 @@ AppConfig ConfigSchema::CreateDefault() {
     twoByOneBox.monitorId = "DISPLAY1";
     twoByOneBox.x = 60;
     twoByOneBox.y = 250;
+    twoByOneBox.width = 186;
+    twoByOneBox.height = 78;
     twoByOneBox.borderRadius = 16;
     twoByOneBox.accentColor = "#A78BFA";
     twoByOneBox.items = {
@@ -101,6 +121,8 @@ AppConfig ConfigSchema::CreateDefault() {
     twoByTwoBox.monitorId = "DISPLAY1";
     twoByTwoBox.x = 60;
     twoByTwoBox.y = 350;
+    twoByTwoBox.width = 164;
+    twoByTwoBox.height = 164;
     twoByTwoBox.borderRadius = 20;
     twoByTwoBox.accentColor = "#F59E0B";
     twoByTwoBox.items = {
@@ -170,6 +192,10 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
             box.monitorId = b.value("monitorId", "DISPLAY1");
             box.x = b.value("x", 60);
             box.y = b.value("y", 100);
+            int defW = 230, defH = 42;
+            GetDefaultSizeForShape(box.shape, defW, defH);
+            box.width = std::clamp(b.value("width", defW), 60, 600);
+            box.height = std::clamp(b.value("height", defH), 32, 450);
             box.bgColor = b.value("bgColor", "#1C2028");
             box.bgAlpha = std::clamp(b.value("bgAlpha", 0.78), 0.05, 1.0);
             box.textColor = b.value("textColor", "#F8FAFC");
@@ -230,6 +256,8 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["monitorId"] = b.monitorId;
         jb["x"] = b.x;
         jb["y"] = b.y;
+        jb["width"] = b.width;
+        jb["height"] = b.height;
         jb["bgColor"] = b.bgColor;
         jb["bgAlpha"] = b.bgAlpha;
         jb["textColor"] = b.textColor;

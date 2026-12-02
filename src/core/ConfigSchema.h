@@ -24,6 +24,8 @@ struct TileBoxConfig {
     std::string monitorId = "DISPLAY1";
     int x = 60;
     int y = 100;
+    int width = 230;
+    int height = 42;
     std::string bgColor = "#1C2028";
     double bgAlpha = 0.78;
     std::string textColor = "#F8FAFC";
@@ -68,6 +70,7 @@ public:
     static constexpr int kCurrentSchemaVersion = 1;
 
     static AppConfig CreateDefault();
+    static void GetDefaultSizeForShape(const std::string& shape, int& outWidth, int& outHeight);
     static bool FromJson(const nlohmann::json& j, AppConfig& outConfig, std::string& outError);
     static nlohmann::json ToJson(const AppConfig& config);
     static ParsedHotkey ParseHotkeyString(const std::string& hotkeyStr);

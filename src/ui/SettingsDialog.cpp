@@ -1,17 +1,18 @@
 #include "ui/SettingsDialog.h"
+#include "graphics/GraphicsContext.h"
+#include "resource.h"
 #include "ui/FontLoader.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
-#include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
+#include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <vector>
-
-#pragma comment(lib, "comctl32.lib")
 
 namespace flextile {
 
@@ -21,47 +22,19 @@ constexpr wchar_t kSettingsWindowClass[] = L"flextile_SettingsWindow";
 constexpr wchar_t kRunRegPath[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t kRunValueName[] = L"FlexTile";
 
-enum ControlId : int {
-    kIdChkEnableHotkey = 101,
-    kIdEdtHotkey = 102,
-    kIdBtnApplyHotkey = 103,
-    kIdCmbTriggerMode = 104,
-    kIdSldHoverDelay = 105,
-    kIdSldAnimDur = 106,
-    kIdCmbEasing = 107,
-    kIdChkLockPos = 108,
-    kIdChkAutoStart = 109,
+#ifndef DWMWA_USE_IMMERSIVE_DARK_MODE
+#define DWMWA_USE_IMMERSIVE_DARK_MODE 20
+#endif
 
-    kIdCmbBoxSelect = 201,
-    kIdBtnNewBox = 202,
-    kIdBtnRenameBox = 203,
-    kIdBtnDeleteBox = 204,
-    kIdCmbShape = 205,
-    kIdCmbMaterial = 206,
-    kIdBtnApplyAll = 207,
+constexpr float kWinWidthDp = 960.0f;
+constexpr float kWinHeightDp = 760.0f;
 
-    kIdCmbFontFamily = 301,
-    kIdSldFontSize = 302,
-    kIdCmbFontWeight = 303,
-    kIdBtnImportFont = 304,
-
-    kIdCmbColorTarget = 401,
-    kIdEdtHex = 402,
-    kIdBtnChooseColor = 403,
-    kIdStcSwatch = 404,
-    kIdSldR = 405,
-    kIdEdtR = 406,
-    kIdSldG = 407,
-    kIdEdtG = 408,
-    kIdSldB = 409,
-    kIdEdtB = 410,
-
-    kIdSldBgAlpha = 501,
-    kIdSldBorderWidth = 502,
-    kIdSldGridAlpha = 503,
-    kIdSldBorderRadius = 504,
-    kIdSldDotSize = 505,
-    kIdSldIconRadius = 506
+enum EditCtrlId : int {
+    kIdEdtHotkey = 9001,
+    kIdEdtHex = 9002,
+    kIdEdtR = 9003,
+    kIdEdtG = 9004,
+    kIdEdtB = 9005
 };
 
 struct NamePromptState {
@@ -110,16 +83,13 @@ INT_PTR CALLBACK NamePromptProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lPara
 } // namespace
 
 bool SettingsDialog::RegisterWindowClass(HINSTANCE hInstance) {
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_BAR_CLASSES | ICC_STANDARD_CLASSES};
-    ::InitCommonControlsEx(&icc);
-
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
     wc.style = CS_HREDRAW | CS_VREDRAW;
     wc.lpfnWndProc = SettingsDialog::WndProc;
     wc.hInstance = hInstance;
     wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    wc.hbrBackground = nullptr;
     wc.lpszClassName = kSettingsWindowClass;
     return ::RegisterClassExW(&wc) != 0 || ::GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
@@ -144,7 +114,12 @@ void SettingsDialog::BringToFront() {
 
 void SettingsDialog::SelectBox(const std::string& boxId) {
     if (!IsOpen()) return;
-    PopulateFromConfig(boxId);
+    if (!boxId.empty()) {
+        selectedBoxId_ = boxId;
+    }
+    SyncEditsFromConfig();
+    RebuildWidgets();
+    Render();
 }
 
 bool SettingsDialog::IsAutoStartEnabled() {
@@ -177,24 +152,23 @@ bool SettingsDialog::SetAutoStartEnabled(bool enable) {
             static_cast<DWORD>((quoted.size() + 1) * sizeof(wchar_t)));
     } else {
         res = ::RegDeleteValueW(hKey, kRunValueName);
-        if (res == ERROR_FILE_NOT_FOUND) {
-            res = ERROR_SUCCESS;
-        }
+        if (res == ERROR_FILE_NOT_FOUND) res = ERROR_SUCCESS;
     }
     ::RegCloseKey(hKey);
-    if (res != ERROR_SUCCESS) {
-        Logger::Error(L"Failed to update HKCU Run value FlexTile, err=" + std::to_wstring(res));
-        return false;
-    }
-    Logger::Info(enable ? L"Enabled FlexTile auto-start in HKCU Run" : L"Disabled FlexTile auto-start in HKCU Run");
-    return true;
+    return res == ERROR_SUCCESS;
+}
+
+float SettingsDialog::PxToDp(int px) const {
+    return static_cast<float>(px) * 96.0f / static_cast<float>(dpi_);
+}
+
+int SettingsDialog::DpToPx(float dp) const {
+    return ::MulDiv(static_cast<int>(std::round(dp)), static_cast<int>(dpi_), 96);
 }
 
 bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId) {
     if (IsOpen()) {
-        if (!initialBoxId.empty()) {
-            SelectBox(initialBoxId);
-        }
+        SelectBox(initialBoxId);
         BringToFront();
         return true;
     }
@@ -203,13 +177,14 @@ bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId
     RegisterWindowClass(hInstance_);
     selectedBoxId_ = initialBoxId;
 
+    constexpr DWORD kDlgStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     hwnd_ = ::CreateWindowExW(
         WS_EX_APPWINDOW,
         kSettingsWindowClass,
         L"flex-tile 外观与全局设置",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        kDlgStyle,
         CW_USEDEFAULT, CW_USEDEFAULT,
-        780, 620,
+        static_cast<int>(kWinWidthDp), static_cast<int>(kWinHeightDp),
         nullptr,
         nullptr,
         hInstance_,
@@ -220,224 +195,119 @@ bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId
         return false;
     }
 
+    dpi_ = ::GetDpiForWindow(hwnd_);
+    if (dpi_ == 0) dpi_ = 96;
+
+    BOOL darkMode = TRUE;
+    ::DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
+
+    HICON bigIcon = static_cast<HICON>(::LoadImageW(
+        hInstance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        ::GetSystemMetrics(SM_CXICON), ::GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+    HICON smallIcon = static_cast<HICON>(::LoadImageW(
+        hInstance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
+    if (bigIcon) ::SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+    if (smallIcon) ::SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+
+    RECT adj{0, 0, DpToPx(kWinWidthDp), DpToPx(kWinHeightDp)};
+    ::AdjustWindowRectExForDpi(&adj, kDlgStyle, FALSE, WS_EX_APPWINDOW, dpi_);
+    ::SetWindowPos(hwnd_, nullptr, 0, 0, adj.right - adj.left, adj.bottom - adj.top,
+                   SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+
+    LayoutEditControls();
+    InitD2D();
+    SyncEditsFromConfig();
+    RebuildWidgets();
+
     ::ShowWindow(hwnd_, SW_SHOWNORMAL);
     ::UpdateWindow(hwnd_);
-    Logger::Info(L"SettingsDialog created on demand");
+    Logger::Info(L"Polished Direct2D SettingsDialog created on demand");
     return true;
 }
 
 void SettingsDialog::Destroy() {
+    ReleaseD2D();
     if (hwnd_ != nullptr && ::IsWindow(hwnd_)) {
         ::DestroyWindow(hwnd_);
     }
     hwnd_ = nullptr;
-    if (uiFont_ != nullptr) {
-        ::DeleteObject(uiFont_);
-        uiFont_ = nullptr;
+    if (editFont_ != nullptr) {
+        ::DeleteObject(editFont_);
+        editFont_ = nullptr;
     }
-    if (swatchBrush_ != nullptr) {
-        ::DeleteObject(swatchBrush_);
-        swatchBrush_ = nullptr;
+    if (editBgBrush_ != nullptr) {
+        ::DeleteObject(editBgBrush_);
+        editBgBrush_ = nullptr;
     }
 }
 
-void SettingsDialog::CreateControls() {
-    uiFont_ = ::CreateFontW(
-        -13, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+void SettingsDialog::InitD2D() {
+    if (hwnd_ == nullptr || renderTarget_) return;
+    auto factory = GraphicsContext::Instance().GetD2DFactory();
+    if (!factory) return;
+
+    RECT rc{};
+    ::GetClientRect(hwnd_, &rc);
+    D2D1_SIZE_U size = D2D1::SizeU(
+        static_cast<UINT32>(std::max<LONG>(1, rc.right - rc.left)),
+        static_cast<UINT32>(std::max<LONG>(1, rc.bottom - rc.top)));
+
+    D2D1_RENDER_TARGET_PROPERTIES rtProps = D2D1::RenderTargetProperties();
+    rtProps.dpiX = static_cast<float>(dpi_);
+    rtProps.dpiY = static_cast<float>(dpi_);
+
+    factory->CreateHwndRenderTarget(
+        rtProps,
+        D2D1::HwndRenderTargetProperties(hwnd_, size),
+        &renderTarget_);
+}
+
+void SettingsDialog::ReleaseD2D() {
+    renderTarget_.Reset();
+}
+
+void SettingsDialog::CreateEditControls() {
+    editBgBrush_ = ::CreateSolidBrush(RGB(11, 15, 22));
+    editFont_ = ::CreateFontW(
+        -DpToPx(14.0f), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
-    auto makeCtrl = [&](const wchar_t* cls, const wchar_t* text, DWORD style,
-                        int x, int y, int w, int h, int id) -> HWND {
-        HWND ctrl = ::CreateWindowExW(
-            0, cls, text, WS_CHILD | WS_VISIBLE | style,
-            x, y, w, h, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInstance_, nullptr);
-        if (ctrl && uiFont_) {
-            ::SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont_), TRUE);
+    auto makeEdit = [&](int id, DWORD extraStyle) -> HWND {
+        HWND h = ::CreateWindowExW(
+            0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | extraStyle,
+            0, 0, 60, 20, hwnd_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), hInstance_, nullptr);
+        if (h && editFont_) {
+            ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(editFont_), TRUE);
         }
-        return ctrl;
+        return h;
     };
 
-    auto makeLabel = [&](const wchar_t* text, int x, int y, int w, int h) -> HWND {
-        return makeCtrl(L"STATIC", text, SS_LEFT, x, y, w, h, 0);
-    };
-
-    auto makeSlider = [&](int x, int y, int w, int h, int id, int minV, int maxV) -> HWND {
-        HWND s = makeCtrl(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_AUTOTICKS | WS_TABSTOP, x, y, w, h, id);
-        ::SendMessageW(s, TBM_SETRANGE, TRUE, MAKELPARAM(minV, maxV));
-        return s;
-    };
-
-    // ==================== Left Column: Global & Multi-Box ====================
-    makeCtrl(L"BUTTON", L"全局与动画设置", BS_GROUPBOX, 14, 10, 355, 295, 0);
-
-    chkEnableHotkey_ = makeCtrl(L"BUTTON", L"启用全局显示/隐藏快捷键", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 34, 220, 20, kIdChkEnableHotkey);
-    makeLabel(L"快捷键:", 28, 62, 60, 20);
-    edtHotkey_ = makeCtrl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 92, 59, 150, 22, kIdEdtHotkey);
-    btnApplyHotkey_ = makeCtrl(L"BUTTON", L"应用", WS_TABSTOP, 250, 58, 60, 24, kIdBtnApplyHotkey);
-
-    makeLabel(L"展开方式:", 28, 92, 70, 20);
-    cmbTriggerMode_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 102, 89, 140, 120, kIdCmbTriggerMode);
-    ::SendMessageW(cmbTriggerMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"点击展开 (click)"));
-    ::SendMessageW(cmbTriggerMode_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"悬停展开 (hover)"));
-
-    makeLabel(L"悬停延迟:", 28, 124, 70, 20);
-    sldHoverDelay_ = makeSlider(100, 120, 185, 26, kIdSldHoverDelay, 50, 600);
-    lblHoverDelay_ = makeLabel(L"220ms", 292, 124, 65, 20);
-
-    makeLabel(L"动画时长:", 28, 156, 70, 20);
-    sldAnimDur_ = makeSlider(100, 152, 185, 26, kIdSldAnimDur, 80, 600);
-    lblAnimDur_ = makeLabel(L"260ms", 292, 156, 65, 20);
-
-    makeLabel(L"缓动曲线:", 28, 188, 70, 20);
-    cmbEasing_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 102, 185, 160, 120, kIdCmbEasing);
-    ::SendMessageW(cmbEasing_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"平滑减速 (easeOut)"));
-    ::SendMessageW(cmbEasing_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"微弹回弹 (spring)"));
-    ::SendMessageW(cmbEasing_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"线性匀速 (linear)"));
-
-    chkLockPos_ = makeCtrl(L"BUTTON", L"全局锁定磁贴位置", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 224, 180, 20, kIdChkLockPos);
-    chkAutoStart_ = makeCtrl(L"BUTTON", L"开机自动启动 (当前用户)", BS_AUTOCHECKBOX | WS_TABSTOP, 28, 252, 220, 20, kIdChkAutoStart);
-
-    // Multi-box section
-    makeCtrl(L"BUTTON", L"多盒子管理与形态材质", BS_GROUPBOX, 14, 315, 355, 250, 0);
-
-    makeLabel(L"编辑盒子:", 28, 342, 85, 20);
-    cmbBoxSelect_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 114, 339, 237, 180, kIdCmbBoxSelect);
-
-    btnNewBox_ = makeCtrl(L"BUTTON", L"新建盒子", WS_TABSTOP, 28, 372, 95, 26, kIdBtnNewBox);
-    btnRenameBox_ = makeCtrl(L"BUTTON", L"重命名", WS_TABSTOP, 132, 372, 95, 26, kIdBtnRenameBox);
-    btnDeleteBox_ = makeCtrl(L"BUTTON", L"删除盒子", WS_TABSTOP, 236, 372, 115, 26, kIdBtnDeleteBox);
-
-    makeLabel(L"收起形态:", 28, 412, 70, 20);
-    cmbShape_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 102, 409, 160, 150, kIdCmbShape);
-    ::SendMessageW(cmbShape_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"细长横线 (line)"));
-    ::SendMessageW(cmbShape_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"1x1 迷你 (1x1)"));
-    ::SendMessageW(cmbShape_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"2x1 快捷 (2x1)"));
-    ::SendMessageW(cmbShape_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"2x2 方盒 (2x2)"));
-
-    makeLabel(L"卡片材质:", 28, 446, 70, 20);
-    cmbMaterial_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 102, 443, 160, 150, kIdCmbMaterial);
-    ::SendMessageW(cmbMaterial_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"磨砂玻璃 (glass)"));
-    ::SendMessageW(cmbMaterial_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"极简线框 (ghost)"));
-    ::SendMessageW(cmbMaterial_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"纯色卡片 (solid)"));
-
-    btnApplyAll_ = makeCtrl(L"BUTTON", L"将当前外观样式应用到全部盒子", WS_TABSTOP, 28, 490, 323, 30, kIdBtnApplyAll);
-
-    // ==================== Right Column: Font, Color & Geometry ====================
-    makeCtrl(L"BUTTON", L"基础字体排版 (系统字体 / 自定义导入)", BS_GROUPBOX, 384, 10, 370, 142, 0);
-
-    makeLabel(L"系统字体:", 398, 34, 72, 20);
-    cmbFontFamily_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 31, 155, 180, kIdCmbFontFamily);
-    const wchar_t* sysFonts[] = {L"Segoe UI", L"Microsoft YaHei", L"Consolas", L"KaiTi", L"SimSun", L"Arial"};
-    for (const auto* f : sysFonts) {
-        ::SendMessageW(cmbFontFamily_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(f));
-    }
-    btnImportFont_ = makeCtrl(L"BUTTON", L"导入 .ttf/.otf...", WS_TABSTOP, 635, 30, 106, 24, kIdBtnImportFont);
-
-    makeLabel(L"当前外部字体:", 398, 62, 92, 20);
-    lblCustomFont_ = makeLabel(L"(使用系统字体)", 494, 62, 245, 20);
-
-    makeLabel(L"字体大小:", 398, 90, 72, 20);
-    sldFontSize_ = makeSlider(474, 86, 195, 26, kIdSldFontSize, 10, 24);
-    lblFontSize_ = makeLabel(L"13dp", 674, 90, 65, 20);
-
-    makeLabel(L"字体粗细:", 398, 120, 72, 20);
-    cmbFontWeight_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 117, 150, 120, kIdCmbFontWeight);
-    ::SendMessageW(cmbFontWeight_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"400 常规"));
-    ::SendMessageW(cmbFontWeight_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"700 加粗"));
-
-    // Color & Geometry
-    makeCtrl(L"BUTTON", L"独立色彩与几何参数", BS_GROUPBOX, 384, 158, 370, 407, 0);
-
-    makeLabel(L"调色对象:", 398, 182, 72, 20);
-    cmbColorTarget_ = makeCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 474, 179, 175, 140, kIdCmbColorTarget);
-    ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"盒子底色 (bgColor)"));
-    ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"字体颜色 (textColor)"));
-    ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"圆点强调色 (accentColor)"));
-    ::SendMessageW(cmbColorTarget_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"边框颜色 (borderColor)"));
-    ::SendMessageW(cmbColorTarget_, CB_SETCURSEL, 0, 0);
-
-    makeLabel(L"HEX 色值:", 398, 212, 72, 20);
-    edtHex_ = makeCtrl(L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, 474, 209, 95, 22, kIdEdtHex);
-    stcColorSwatch_ = makeCtrl(L"STATIC", L"", SS_SUNKEN, 576, 209, 28, 22, kIdStcSwatch);
-    btnChooseColor_ = makeCtrl(L"BUTTON", L"取色器...", WS_TABSTOP, 612, 208, 82, 24, kIdBtnChooseColor);
-
-    makeLabel(L"R:", 398, 242, 20, 20);
-    sldR_ = makeSlider(422, 238, 225, 26, kIdSldR, 0, 255);
-    edtR_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 240, 48, 22, kIdEdtR);
-
-    makeLabel(L"G:", 398, 272, 20, 20);
-    sldG_ = makeSlider(422, 268, 225, 26, kIdSldG, 0, 255);
-    edtG_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 270, 48, 22, kIdEdtG);
-
-    makeLabel(L"B:", 398, 302, 20, 20);
-    sldB_ = makeSlider(422, 298, 225, 26, kIdSldB, 0, 255);
-    edtB_ = makeCtrl(L"EDIT", L"0", WS_BORDER | WS_TABSTOP | ES_NUMBER, 655, 300, 48, 22, kIdEdtB);
-
-    makeLabel(L"背景透明度:", 398, 340, 100, 20);
-    sldBgAlpha_ = makeSlider(500, 336, 175, 26, kIdSldBgAlpha, 10, 100);
-    lblBgAlpha_ = makeLabel(L"78%", 682, 340, 60, 20);
-
-    makeLabel(L"外边框粗细:", 398, 372, 100, 20);
-    sldBorderWidth_ = makeSlider(500, 368, 175, 26, kIdSldBorderWidth, 0, 30);
-    lblBorderWidth_ = makeLabel(L"1.0dp", 682, 372, 60, 20);
-
-    makeLabel(L"格框透明度:", 398, 404, 100, 20);
-    sldGridAlpha_ = makeSlider(500, 400, 175, 26, kIdSldGridAlpha, 0, 50);
-    lblGridAlpha_ = makeLabel(L"8%", 682, 404, 60, 20);
-
-    makeLabel(L"卡片圆角:", 398, 436, 100, 20);
-    sldBorderRadius_ = makeSlider(500, 432, 175, 26, kIdSldBorderRadius, 0, 99);
-    lblBorderRadius_ = makeLabel(L"99dp", 682, 436, 60, 20);
-
-    makeLabel(L"圆点直径:", 398, 468, 100, 20);
-    sldDotSize_ = makeSlider(500, 464, 175, 26, kIdSldDotSize, 4, 16);
-    lblDotSize_ = makeLabel(L"8dp", 682, 468, 60, 20);
-
-    makeLabel(L"图标圆角:", 398, 500, 100, 20);
-    sldIconRadius_ = makeSlider(500, 496, 175, 26, kIdSldIconRadius, 2, 20);
-    lblIconRadius_ = makeLabel(L"10dp", 682, 500, 60, 20);
+    edtHotkey_ = makeEdit(kIdEdtHotkey, ES_AUTOHSCROLL);
+    edtHex_ = makeEdit(kIdEdtHex, ES_AUTOHSCROLL | ES_UPPERCASE);
+    edtR_ = makeEdit(kIdEdtR, ES_NUMBER | ES_CENTER);
+    edtG_ = makeEdit(kIdEdtG, ES_NUMBER | ES_CENTER);
+    edtB_ = makeEdit(kIdEdtB, ES_NUMBER | ES_CENTER);
 }
 
-void SettingsDialog::PopulateFromConfig(const std::string& selectBoxId) {
-    updatingControls_ = true;
-    AppConfig cfg = configManager_.GetConfigCopy();
-
-    ::SendMessageW(chkEnableHotkey_, BM_SETCHECK, cfg.global.enableGlobalHotkey ? BST_CHECKED : BST_UNCHECKED, 0);
-    ::SetWindowTextW(edtHotkey_, PathUtils::Utf8ToWide(cfg.global.hotkey).c_str());
-    ::SendMessageW(cmbTriggerMode_, CB_SETCURSEL, (cfg.global.triggerMode == "hover") ? 1 : 0, 0);
-    ::SendMessageW(sldHoverDelay_, TBM_SETPOS, TRUE, std::clamp(cfg.global.hoverDelayMs, 50, 600));
-    ::SendMessageW(sldAnimDur_, TBM_SETPOS, TRUE, std::clamp(cfg.global.animDurationMs, 80, 600));
-
-    int easingIdx = 0;
-    if (cfg.global.animEasing == "spring") easingIdx = 1;
-    else if (cfg.global.animEasing == "linear") easingIdx = 2;
-    ::SendMessageW(cmbEasing_, CB_SETCURSEL, easingIdx, 0);
-
-    ::SendMessageW(chkLockPos_, BM_SETCHECK, cfg.global.lockPosition ? BST_CHECKED : BST_UNCHECKED, 0);
-    ::SendMessageW(chkAutoStart_, BM_SETCHECK, IsAutoStartEnabled() ? BST_CHECKED : BST_UNCHECKED, 0);
-
-    ::SendMessageW(cmbBoxSelect_, CB_RESETCONTENT, 0, 0);
-    int selIdx = 0;
-    if (!selectBoxId.empty()) {
-        selectedBoxId_ = selectBoxId;
+void SettingsDialog::LayoutEditControls() {
+    // Center 20dp-high single-line EDIT inside 28dp / 26dp D2D rounded frames
+    if (edtHotkey_) {
+        ::MoveWindow(edtHotkey_, DpToPx(124), DpToPx(98), DpToPx(180), DpToPx(20), TRUE);
     }
-    for (int i = 0; i < static_cast<int>(cfg.boxes.size()); ++i) {
-        std::wstring label = PathUtils::Utf8ToWide(cfg.boxes[i].name + " (" + cfg.boxes[i].id + ")");
-        ::SendMessageW(cmbBoxSelect_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
-        if (cfg.boxes[i].id == selectedBoxId_) {
-            selIdx = i;
-        }
+    if (edtHex_) {
+        ::MoveWindow(edtHex_, DpToPx(584), DpToPx(300), DpToPx(90), DpToPx(20), TRUE);
     }
-    if (!cfg.boxes.empty()) {
-        ::SendMessageW(cmbBoxSelect_, CB_SETCURSEL, selIdx, 0);
-        selectedBoxId_ = cfg.boxes[selIdx].id;
-    } else {
-        selectedBoxId_.clear();
+    if (edtR_) {
+        ::MoveWindow(edtR_, DpToPx(874), DpToPx(339), DpToPx(48), DpToPx(20), TRUE);
     }
-
-    updatingControls_ = false;
-    PopulateBoxControls();
+    if (edtG_) {
+        ::MoveWindow(edtG_, DpToPx(874), DpToPx(371), DpToPx(48), DpToPx(20), TRUE);
+    }
+    if (edtB_) {
+        ::MoveWindow(edtB_, DpToPx(874), DpToPx(403), DpToPx(48), DpToPx(20), TRUE);
+    }
 }
 
 TileBoxConfig* SettingsDialog::GetSelectedBox(AppConfig& cfg) {
@@ -456,100 +326,773 @@ std::string& SettingsDialog::GetActiveColorField(TileBoxConfig& box) {
     }
 }
 
-void SettingsDialog::PopulateBoxControls() {
+void SettingsDialog::SyncEditsFromConfig() {
     updatingControls_ = true;
     AppConfig cfg = configManager_.GetConfigCopy();
-    TileBoxConfig* box = GetSelectedBox(cfg);
-    if (box == nullptr) {
-        updatingControls_ = false;
-        return;
-    }
+    ::SetWindowTextW(edtHotkey_, PathUtils::Utf8ToWide(cfg.global.hotkey).c_str());
 
-    int shapeIdx = 0;
-    if (box->shape == "1x1") shapeIdx = 1;
-    else if (box->shape == "2x1") shapeIdx = 2;
-    else if (box->shape == "2x2") shapeIdx = 3;
-    ::SendMessageW(cmbShape_, CB_SETCURSEL, shapeIdx, 0);
-
-    int matIdx = 0;
-    if (box->material == "ghost") matIdx = 1;
-    else if (box->material == "solid") matIdx = 2;
-    ::SendMessageW(cmbMaterial_, CB_SETCURSEL, matIdx, 0);
-
-    std::wstring wFont = PathUtils::Utf8ToWide(box->fontFamily);
-    LRESULT fontIdx = ::SendMessageW(cmbFontFamily_, CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
-                                     reinterpret_cast<LPARAM>(wFont.c_str()));
-    ::SendMessageW(cmbFontFamily_, CB_SETCURSEL, fontIdx != CB_ERR ? fontIdx : 0, 0);
-
-    if (box->customFontFile.empty()) {
-        ::SetWindowTextW(lblCustomFont_, L"(使用系统字体)");
-    } else {
-        ::SetWindowTextW(lblCustomFont_, PathUtils::Utf8ToWide(box->customFontFile).c_str());
-    }
-
-    ::SendMessageW(sldFontSize_, TBM_SETPOS, TRUE, std::clamp(box->fontSize, 10, 24));
-    ::SendMessageW(cmbFontWeight_, CB_SETCURSEL, box->fontWeight >= 600 ? 1 : 0, 0);
-
-    ::SendMessageW(sldBgAlpha_, TBM_SETPOS, TRUE, std::clamp(static_cast<int>(box->bgAlpha * 100.0 + 0.5), 10, 100));
-    ::SendMessageW(sldBorderWidth_, TBM_SETPOS, TRUE, std::clamp(static_cast<int>(box->borderWidth * 10.0 + 0.5), 0, 30));
-    ::SendMessageW(sldGridAlpha_, TBM_SETPOS, TRUE, std::clamp(static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5), 0, 50));
-    ::SendMessageW(sldBorderRadius_, TBM_SETPOS, TRUE, std::clamp(box->borderRadius, 0, 99));
-    ::SendMessageW(sldDotSize_, TBM_SETPOS, TRUE, std::clamp(box->dotSize, 4, 16));
-    ::SendMessageW(sldIconRadius_, TBM_SETPOS, TRUE, std::clamp(box->iconRadius, 2, 20));
-
-    updatingControls_ = false;
-    PopulateColorControls();
-    UpdateValueLabels();
-}
-
-void SettingsDialog::PopulateColorControls() {
-    updatingControls_ = true;
-    AppConfig cfg = configManager_.GetConfigCopy();
     TileBoxConfig* box = GetSelectedBox(cfg);
     if (box != nullptr) {
+        if (selectedBoxId_.empty()) {
+            selectedBoxId_ = box->id;
+        }
         std::string hex = GetActiveColorField(*box);
         int r = 28, g = 32, b = 40;
         ParseHexRgb(hex, r, g, b);
         ::SetWindowTextW(edtHex_, PathUtils::Utf8ToWide(hex).c_str());
-        ::SendMessageW(sldR_, TBM_SETPOS, TRUE, r);
-        ::SendMessageW(sldG_, TBM_SETPOS, TRUE, g);
-        ::SendMessageW(sldB_, TBM_SETPOS, TRUE, b);
         ::SetWindowTextW(edtR_, std::to_wstring(r).c_str());
         ::SetWindowTextW(edtG_, std::to_wstring(g).c_str());
         ::SetWindowTextW(edtB_, std::to_wstring(b).c_str());
-
-        swatchColor_ = RGB(r, g, b);
-        if (swatchBrush_ != nullptr) ::DeleteObject(swatchBrush_);
-        swatchBrush_ = ::CreateSolidBrush(swatchColor_);
-        ::InvalidateRect(stcColorSwatch_, nullptr, TRUE);
     }
     updatingControls_ = false;
 }
 
-void SettingsDialog::UpdateValueLabels() {
-    int hoverMs = static_cast<int>(::SendMessageW(sldHoverDelay_, TBM_GETPOS, 0, 0));
-    int animMs = static_cast<int>(::SendMessageW(sldAnimDur_, TBM_GETPOS, 0, 0));
-    int fontSize = static_cast<int>(::SendMessageW(sldFontSize_, TBM_GETPOS, 0, 0));
-    int bgAlpha = static_cast<int>(::SendMessageW(sldBgAlpha_, TBM_GETPOS, 0, 0));
-    int bw10 = static_cast<int>(::SendMessageW(sldBorderWidth_, TBM_GETPOS, 0, 0));
-    int gridAlpha = static_cast<int>(::SendMessageW(sldGridAlpha_, TBM_GETPOS, 0, 0));
-    int br = static_cast<int>(::SendMessageW(sldBorderRadius_, TBM_GETPOS, 0, 0));
-    int ds = static_cast<int>(::SendMessageW(sldDotSize_, TBM_GETPOS, 0, 0));
-    int ir = static_cast<int>(::SendMessageW(sldIconRadius_, TBM_GETPOS, 0, 0));
+void SettingsDialog::RebuildWidgets() {
+    widgets_.clear();
+    AppConfig cfg = configManager_.GetConfigCopy();
+    TileBoxConfig* box = GetSelectedBox(cfg);
 
-    ::SetWindowTextW(lblHoverDelay_, (std::to_wstring(hoverMs) + L"ms").c_str());
-    ::SetWindowTextW(lblAnimDur_, (std::to_wstring(animMs) + L"ms").c_str());
-    ::SetWindowTextW(lblFontSize_, (std::to_wstring(fontSize) + L"dp").c_str());
-    ::SetWindowTextW(lblBgAlpha_, (std::to_wstring(bgAlpha) + L"%").c_str());
+    auto add = [&](int id, WidgetKind kind, float x, float y, float w, float h,
+                   const std::wstring& label, bool active = false, bool checked = false, bool dimmed = false) {
+        Widget wg;
+        wg.id = id;
+        wg.kind = kind;
+        wg.rect = D2D1::RectF(x, y, x + w, y + h);
+        wg.label = label;
+        wg.active = active;
+        wg.checked = checked;
+        wg.dimmed = dimmed;
+        widgets_.push_back(std::move(wg));
+    };
 
-    wchar_t bwBuf[32]{};
-    swprintf_s(bwBuf, L"%.1fdp", bw10 / 10.0);
-    ::SetWindowTextW(lblBorderWidth_, bwBuf);
+    auto addSlider = [&](int id, float x, float y, float w, int minV, int maxV, int curV, bool dimmed = false) {
+        Widget wg;
+        wg.id = id;
+        wg.kind = WidgetKind::Slider;
+        wg.rect = D2D1::RectF(x, y, x + w, y + 20.0f);
+        wg.minVal = minV;
+        wg.maxVal = maxV;
+        wg.curVal = std::clamp(curV, minV, maxV);
+        wg.dimmed = dimmed;
+        widgets_.push_back(std::move(wg));
+    };
 
-    ::SetWindowTextW(lblGridAlpha_, (std::to_wstring(gridAlpha) + L"%").c_str());
-    ::SetWindowTextW(lblBorderRadius_, (std::to_wstring(br) + L"dp").c_str());
-    ::SetWindowTextW(lblDotSize_, (std::to_wstring(ds) + L"dp").c_str());
-    ::SetWindowTextW(lblIconRadius_, (std::to_wstring(ir) + L"dp").c_str());
+    // ==================== Left Column (x = 18..466, w = 448) ====================
+    // Card 1: 交互、快捷键与动画 (y=16, h=330)
+    add(kW_ToggleHotkey, WidgetKind::Toggle, 34, 62, 240, 24, L"启用全局显示/隐藏快捷键", false, cfg.global.enableGlobalHotkey);
+    add(kW_ApplyHotkey, WidgetKind::PrimaryButton, 316, 94, 72, 28, L"应用");
+
+    add(kW_TrigClick, WidgetKind::SegButton, 200, 134, 120, 28, L"点击展开", cfg.global.triggerMode != "hover");
+    add(kW_TrigHover, WidgetKind::SegButton, 324, 134, 120, 28, L"悬停展开", cfg.global.triggerMode == "hover");
+
+    add(kW_EaseOut, WidgetKind::SegButton, 168, 172, 90, 28, L"平滑缓出", cfg.global.animEasing != "spring" && cfg.global.animEasing != "linear");
+    add(kW_EaseSpring, WidgetKind::SegButton, 260, 172, 90, 28, L"微弹回弹", cfg.global.animEasing == "spring");
+    add(kW_EaseLinear, WidgetKind::SegButton, 352, 172, 92, 28, L"线性匀速", cfg.global.animEasing == "linear");
+
+    addSlider(kW_SldAnimDur, 34, 228, 412, 80, 600, cfg.global.animDurationMs);
+    bool isHover = (cfg.global.triggerMode == "hover");
+    addSlider(kW_SldHoverDelay, 34, 276, 412, 50, 600, cfg.global.hoverDelayMs, !isHover);
+
+    add(kW_ToggleLockPos, WidgetKind::Toggle, 34, 310, 200, 24, L"全局锁定磁贴位置", false, cfg.global.lockPosition);
+    add(kW_ToggleAutoStart, WidgetKind::Toggle, 254, 310, 195, 24, L"开机自动启动", false, IsAutoStartEnabled());
+
+    // Card 2: 盒子管理、形态与材质 (y=358, h=386)
+    // "样式应用到全部" strictly inside Card 2 header (10dp from top edge)
+    add(kW_ApplyAll, WidgetKind::Button, 310, 366, 140, 26, L"样式应用到全部");
+
+    // Dynamic wrapping Box Chips starting at y=408
+    float chipX = 34.0f;
+    float chipY = 408.0f;
+    const float chipH = 28.0f;
+    for (int i = 0; i < static_cast<int>(cfg.boxes.size()); ++i) {
+        const auto& b = cfg.boxes[i];
+        std::wstring wName = PathUtils::Utf8ToWide(b.name);
+        if (wName.size() > 10) wName = wName.substr(0, 9) + L"…";
+        float chipW = std::clamp(38.0f + static_cast<float>(wName.size()) * 13.0f, 76.0f, 148.0f);
+        if (chipX + chipW > 450.0f) {
+            chipX = 34.0f;
+            chipY += chipH + 8.0f;
+        }
+        Widget cw;
+        cw.id = kW_BoxChipBase + i;
+        cw.kind = WidgetKind::BoxChip;
+        cw.rect = D2D1::RectF(chipX, chipY, chipX + chipW, chipY + chipH);
+        cw.label = wName;
+        cw.active = (b.id == selectedBoxId_);
+        cw.dotColor = HexToD2D(b.accentColor, 1.0f);
+        cw.extraId = b.id;
+        widgets_.push_back(std::move(cw));
+        chipX += chipW + 8.0f;
+    }
+    chipsBottomY_ = cfg.boxes.empty() ? 408.0f : (chipY + chipH);
+
+    float btnRowY = chipsBottomY_ + 12.0f;
+    add(kW_NewBox, WidgetKind::PrimaryButton, 34, btnRowY, 132, 30, L"+ 新建盒子");
+    add(kW_RenameBox, WidgetKind::Button, 176, btnRowY, 132, 30, L"重命名");
+    add(kW_DeleteBox, WidgetKind::DangerButton, 318, btnRowY, 132, 30, L"删除此盒子");
+
+    if (box != nullptr) {
+        float shapeRowY = btnRowY + 46.0f;
+        float matRowY = shapeRowY + 44.0f;
+        add(kW_ShapeLine, WidgetKind::SegButton, 142, shapeRowY, 84, 28, L"细长横线", box->shape == "line");
+        add(kW_Shape1x1, WidgetKind::SegButton, 228, shapeRowY, 70, 28, L"1×1", box->shape == "1x1");
+        add(kW_Shape2x1, WidgetKind::SegButton, 300, shapeRowY, 70, 28, L"2×1", box->shape == "2x1");
+        add(kW_Shape2x2, WidgetKind::SegButton, 372, shapeRowY, 72, 28, L"2×2", box->shape == "2x2");
+
+        add(kW_MatGlass, WidgetKind::SegButton, 142, matRowY, 98, 28, L"毛玻璃", box->material == "glass");
+        add(kW_MatGhost, WidgetKind::SegButton, 242, matRowY, 100, 28, L"极简线框", box->material == "ghost");
+        add(kW_MatSolid, WidgetKind::SegButton, 344, matRowY, 100, 28, L"纯色卡片", box->material == "solid");
+
+        // ==================== Right Column (x = 484..942, w = 458) ====================
+        // Card 3: 字体排版 (y=16, h=188)
+        add(kW_ImportFont, WidgetKind::PrimaryButton, 782, 24, 142, 26, L"导入 .ttf / .otf...");
+        add(kW_FontDropdown, WidgetKind::FontDropdown, 594, 64, 330, 28, PathUtils::Utf8ToWide(box->fontFamily));
+
+        addSlider(kW_SldFontSize, 500, 160, 240, 10, 24, box->fontSize);
+        add(kW_Weight400, WidgetKind::SegButton, 750, 156, 86, 28, L"常规 400", box->fontWeight < 600);
+        add(kW_Weight700, WidgetKind::SegButton, 838, 156, 86, 28, L"加粗 700", box->fontWeight >= 600);
+
+        // Card 4: 独立色彩 (RGB / HEX) (y=216, h=266)
+        add(kW_ColorTargetBg, WidgetKind::SegButton, 502, 260, 102, 26, L"盒子底色", colorTargetIndex_ == 0);
+        add(kW_ColorTargetText, WidgetKind::SegButton, 606, 260, 102, 26, L"字体颜色", colorTargetIndex_ == 1);
+        add(kW_ColorTargetAcc, WidgetKind::SegButton, 710, 260, 104, 26, L"强调圆点", colorTargetIndex_ == 2);
+        add(kW_ColorTargetBorder, WidgetKind::SegButton, 816, 260, 104, 26, L"边框颜色", colorTargetIndex_ == 3);
+
+        // HEX row strictly horizontally middle-aligned at y=296..324 (h=28)
+        Widget sw;
+        sw.id = kW_None;
+        sw.kind = WidgetKind::ColorSwatch;
+        sw.rect = D2D1::RectF(686, 298, 718, 322);
+        sw.dotColor = HexToD2D(GetActiveColorField(*box), 1.0f);
+        widgets_.push_back(std::move(sw));
+        add(kW_ChooseColor, WidgetKind::Button, 730, 296, 100, 28, L"取色器...");
+
+        int r = 28, g = 32, b = 40;
+        ParseHexRgb(GetActiveColorField(*box), r, g, b);
+        addSlider(kW_SldR, 528, 339, 332, 0, 255, r);
+        addSlider(kW_SldG, 528, 371, 332, 0, 255, g);
+        addSlider(kW_SldB, 528, 403, 332, 0, 255, b);
+
+        addSlider(kW_SldBgAlpha, 500, 454, 424, 10, 100, static_cast<int>(box->bgAlpha * 100.0 + 0.5));
+
+        // Card 5: 边框、圆角与几何参数 (y=494, h=250)
+        addSlider(kW_SldBoxWidth, 500, 558, 202, 60, 600, box->width);
+        addSlider(kW_SldBoxHeight, 722, 558, 202, 32, 450, box->height);
+        addSlider(kW_SldBorderWidth, 500, 610, 202, 0, 30, static_cast<int>(box->borderWidth * 10.0 + 0.5));
+        addSlider(kW_SldGridAlpha, 722, 610, 202, 0, 50, static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5));
+        addSlider(kW_SldBorderRadius, 500, 662, 202, 0, 99, box->borderRadius);
+        addSlider(kW_SldDotSize, 722, 662, 202, 4, 16, box->dotSize);
+        addSlider(kW_SldIconRadius, 500, 714, 424, 2, 20, box->iconRadius);
+    }
+}
+
+void SettingsDialog::Render() {
+    if (!renderTarget_) return;
+    auto dwrite = GraphicsContext::Instance().GetDWriteFactory();
+    if (!dwrite) return;
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    TileBoxConfig* box = GetSelectedBox(cfg);
+
+    renderTarget_->BeginDraw();
+    renderTarget_->Clear(D2D1::ColorF(16.0f / 255.0f, 20.0f / 255.0f, 28.0f / 255.0f, 1.0f));
+
+    ComPtr<ID2D1SolidColorBrush> cardBg, cardHeaderBg, cardBorder, secHeaderBrush, textBrush, mutedBrush, valueBrush;
+    ComPtr<ID2D1SolidColorBrush> segBgBrush, accentBrush, primaryBrush, dangerBgBrush, dangerBorderBrush;
+    ComPtr<ID2D1SolidColorBrush> editBoxBgBrush, editBoxBorderBrush, trackBgBrush, whiteBrush;
+
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.035f), &cardBg);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.045f), &cardHeaderBg);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f), &cardBorder);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(147.0f / 255.0f, 197.0f / 255.0f, 253.0f / 255.0f, 1.0f), &secHeaderBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(214.0f / 255.0f, 222.0f / 255.0f, 235.0f / 255.0f, 1.0f), &textBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(148.0f / 255.0f, 163.0f / 255.0f, 184.0f / 255.0f, 1.0f), &mutedBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f), &valueBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.42f), &segBgBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 1.0f), &accentBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 1.0f), &primaryBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(239.0f / 255.0f, 68.0f / 255.0f, 68.0f / 255.0f, 0.16f), &dangerBgBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(239.0f / 255.0f, 68.0f / 255.0f, 68.0f / 255.0f, 0.50f), &dangerBorderBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(11.0f / 255.0f, 15.0f / 255.0f, 22.0f / 255.0f, 1.0f), &editBoxBgBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f), &editBoxBorderBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f), &trackBgBrush);
+    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), &whiteBrush);
+
+    ComPtr<IDWriteTextFormat> hdrFmt, labelFmt, btnFmt, numFmt;
+    dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                             DWRITE_FONT_STRETCH_NORMAL, 15.5f, L"zh-CN", &hdrFmt);
+    dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                             DWRITE_FONT_STRETCH_NORMAL, 14.0f, L"zh-CN", &labelFmt);
+    dwrite->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_STYLE_NORMAL,
+                             DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"zh-CN", &btnFmt);
+    dwrite->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+                             DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"en-US", &numFmt);
+
+    auto drawCard = [&](float x, float y, float w, float h, const wchar_t* title) {
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), 12.0f, 12.0f);
+        renderTarget_->FillRoundedRectangle(rr, cardBg.Get());
+
+        // Soft top header band
+        D2D1_ROUNDED_RECT hdrBand = D2D1::RoundedRect(D2D1::RectF(x + 1.0f, y + 1.0f, x + w - 1.0f, y + 38.0f), 11.0f, 11.0f);
+        renderTarget_->FillRoundedRectangle(hdrBand, cardHeaderBg.Get());
+
+        // 3dp accent vertical bar on left of header title
+        renderTarget_->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(x + 12.0f, y + 11.0f, x + 15.0f, y + 29.0f), 1.5f, 1.5f),
+            accentBrush.Get());
+
+        renderTarget_->DrawRoundedRectangle(rr, cardBorder.Get(), 1.0f);
+
+        if (hdrFmt) {
+            hdrFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            renderTarget_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), hdrFmt.Get(),
+                                     D2D1::RectF(x + 24.0f, y + 4.0f, x + w - 14.0f, y + 36.0f),
+                                     secHeaderBrush.Get());
+        }
+    };
+
+    auto drawText = [&](const std::wstring& s, float x, float y, float w, float h,
+                        IDWriteTextFormat* fmt, ID2D1Brush* br,
+                        DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING) {
+        if (!fmt || !br) return;
+        fmt->SetTextAlignment(align);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        renderTarget_->DrawTextW(s.c_str(), static_cast<UINT32>(s.size()), fmt,
+                                 D2D1::RectF(x, y, x + w, y + h), br);
+    };
+
+    auto drawEditFrame = [&](float x, float y, float w, float h) {
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x - 6.0f, y - 4.0f, x + w + 6.0f, y + h + 4.0f), 6.0f, 6.0f);
+        renderTarget_->FillRoundedRectangle(rr, editBoxBgBrush.Get());
+        renderTarget_->DrawRoundedRectangle(rr, editBoxBorderBrush.Get(), 1.0f);
+    };
+
+    // Draw 5 Section Cards
+    drawCard(18, 16, 448, 330, L"1. 交互、快捷键与动画");
+    drawCard(18, 358, 448, 386, L"2. 盒子管理、形态与材质");
+    drawCard(484, 16, 458, 188, L"3. 字体排版 (Typography)");
+    drawCard(484, 216, 458, 266, L"4. 独立色彩 (RGB / HEX)");
+    drawCard(484, 494, 458, 250, L"5. 边框、圆角与几何参数");
+
+    // Segmented group backdrops
+    auto drawSegTrack = [&](float x, float y, float w, float h) {
+        renderTarget_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), 7.0f, 7.0f), segBgBrush.Get());
+    };
+    drawSegTrack(198, 132, 248, 32);
+    drawSegTrack(166, 170, 280, 32);
+
+    float btnRowY = chipsBottomY_ + 12.0f;
+    float shapeRowY = btnRowY + 46.0f;
+    float matRowY = shapeRowY + 44.0f;
+    drawSegTrack(140, shapeRowY - 2.0f, 306, 32);
+    drawSegTrack(140, matRowY - 2.0f, 306, 32);
+
+    drawSegTrack(748, 154, 178, 32);
+    drawSegTrack(500, 258, 422, 30);
+
+    // Static Labels
+    drawText(L"快捷键组合:", 34, 94, 86, 28, labelFmt.Get(), textBrush.Get());
+    drawEditFrame(124, 98, 180, 20);
+    drawText(L"展开方式", 34, 134, 140, 28, labelFmt.Get(), textBrush.Get());
+    drawText(L"动画曲线", 34, 172, 120, 28, labelFmt.Get(), textBrush.Get());
+
+    drawText(L"动画时长", 34, 208, 140, 20, labelFmt.Get(), textBrush.Get());
+    drawText(std::to_wstring(cfg.global.animDurationMs) + L" ms", 340, 208, 106, 20, numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    drawText(L"悬停触发延迟", 34, 256, 160, 20, labelFmt.Get(),
+             cfg.global.triggerMode == "hover" ? textBrush.Get() : mutedBrush.Get());
+    drawText(std::to_wstring(cfg.global.hoverDelayMs) + L" ms", 340, 256, 106, 20, numFmt.Get(),
+             cfg.global.triggerMode == "hover" ? valueBrush.Get() : mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+    drawText(L"盒子形态", 34, shapeRowY, 100, 28, labelFmt.Get(), textBrush.Get());
+    drawText(L"盒子材质", 34, matRowY, 100, 28, labelFmt.Get(), textBrush.Get());
+
+    if (box != nullptr) {
+        drawText(L"系统字体:", 500, 64, 90, 28, labelFmt.Get(), textBrush.Get());
+        drawText(L"当前外部字体:", 500, 100, 118, 22, labelFmt.Get(), mutedBrush.Get());
+        std::wstring customFontDisp = box->customFontFile.empty()
+                                          ? L"(使用系统字体)"
+                                          : PathUtils::Utf8ToWide(box->customFontFile);
+        drawText(customFontDisp, 622, 100, 302, 22, btnFmt.Get(),
+                 box->customFontFile.empty() ? mutedBrush.Get() : secHeaderBrush.Get());
+
+        drawText(L"字体大小: " + std::to_wstring(box->fontSize) + L" dp", 500, 134, 220, 20, labelFmt.Get(), textBrush.Get());
+
+        drawText(L"HEX 色值:", 500, 296, 80, 28, labelFmt.Get(), textBrush.Get());
+        drawEditFrame(584, 300, 90, 20);
+
+        drawText(L"R", 504, 339, 20, 20, numFmt.Get(), mutedBrush.Get());
+        drawEditFrame(874, 339, 48, 20);
+        drawText(L"G", 504, 371, 20, 20, numFmt.Get(), mutedBrush.Get());
+        drawEditFrame(874, 371, 48, 20);
+        drawText(L"B", 504, 403, 20, 20, numFmt.Get(), mutedBrush.Get());
+        drawEditFrame(874, 403, 48, 20);
+
+        drawText(L"背景不透明度", 500, 434, 160, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(static_cast<int>(box->bgAlpha * 100.0 + 0.5)) + L"%", 820, 434, 104, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"盒子宽度", 500, 538, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(box->width) + L" dp", 624, 538, 78, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"盒子高度", 722, 538, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(box->height) + L" dp", 846, 538, 78, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        wchar_t bwBuf[32]{};
+        swprintf_s(bwBuf, L"%.1f dp", box->borderWidth);
+        drawText(L"外边框粗细", 500, 590, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(bwBuf, 624, 590, 78, 20, numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"格框透明度", 722, 590, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5)) + L"%", 846, 590, 78, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"卡片圆角", 500, 642, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(box->borderRadius) + L" dp", 624, 642, 78, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"指示圆点直径", 722, 642, 120, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(box->dotSize) + L" dp", 846, 642, 78, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"内部图标圆角", 500, 694, 160, 20, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(box->iconRadius) + L" dp", 820, 694, 104, 20,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
+
+    // Draw all interactive widgets
+    for (const auto& w : widgets_) {
+        bool hovered = (w.id != kW_None && w.id == hoveredWidgetId_);
+        switch (w.kind) {
+            case WidgetKind::Button:
+            case WidgetKind::PrimaryButton:
+            case WidgetKind::DangerButton: {
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(w.rect, 6.0f, 6.0f);
+                ID2D1Brush* fill = nullptr;
+                ID2D1Brush* border = editBoxBorderBrush.Get();
+                ComPtr<ID2D1SolidColorBrush> hoverFill;
+                if (w.kind == WidgetKind::PrimaryButton) {
+                    fill = hovered ? accentBrush.Get() : primaryBrush.Get();
+                    border = accentBrush.Get();
+                } else if (w.kind == WidgetKind::DangerButton) {
+                    fill = dangerBgBrush.Get();
+                    border = dangerBorderBrush.Get();
+                } else {
+                    renderTarget_->CreateSolidColorBrush(
+                        D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.16f : 0.08f), &hoverFill);
+                    fill = hoverFill.Get();
+                }
+                renderTarget_->FillRoundedRectangle(rr, fill);
+                renderTarget_->DrawRoundedRectangle(rr, border, 1.0f);
+                drawText(w.label, w.rect.left, w.rect.top,
+                         w.rect.right - w.rect.left, w.rect.bottom - w.rect.top,
+                         btnFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+                break;
+            }
+
+            case WidgetKind::SegButton: {
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(w.rect, 5.0f, 5.0f);
+                if (w.active) {
+                    renderTarget_->FillRoundedRectangle(rr, accentBrush.Get());
+                } else if (hovered) {
+                    ComPtr<ID2D1SolidColorBrush> hb;
+                    renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.09f), &hb);
+                    renderTarget_->FillRoundedRectangle(rr, hb.Get());
+                }
+                drawText(w.label, w.rect.left, w.rect.top,
+                         w.rect.right - w.rect.left, w.rect.bottom - w.rect.top,
+                         btnFmt.Get(), w.active ? whiteBrush.Get() : mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+                break;
+            }
+
+            case WidgetKind::Toggle: {
+                float cy = (w.rect.top + w.rect.bottom) * 0.5f;
+                D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+                    D2D1::RectF(w.rect.left, cy - 9.5f, w.rect.left + 36.0f, cy + 9.5f), 9.5f, 9.5f);
+                renderTarget_->FillRoundedRectangle(pill, w.checked ? accentBrush.Get() : trackBgBrush.Get());
+                float knobX = w.checked ? (w.rect.left + 26.0f) : (w.rect.left + 10.0f);
+                renderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(knobX, cy), 6.5f, 6.5f), whiteBrush.Get());
+                drawText(w.label, w.rect.left + 44.0f, w.rect.top,
+                         w.rect.right - w.rect.left - 44.0f, w.rect.bottom - w.rect.top,
+                         labelFmt.Get(), textBrush.Get());
+                break;
+            }
+
+            case WidgetKind::BoxChip: {
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(w.rect, 8.0f, 8.0f);
+                ComPtr<ID2D1SolidColorBrush> chipBg, chipBorder, dotBr;
+                renderTarget_->CreateSolidColorBrush(
+                    w.active ? D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.25f)
+                             : D2D1::ColorF(1.0f, 1.0f, 1.0f, hovered ? 0.12f : 0.06f),
+                    &chipBg);
+                renderTarget_->CreateSolidColorBrush(
+                    w.active ? D2D1::ColorF(96.0f / 255.0f, 165.0f / 255.0f, 250.0f / 255.0f, 1.0f)
+                             : D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.10f),
+                    &chipBorder);
+                renderTarget_->CreateSolidColorBrush(w.dotColor, &dotBr);
+                renderTarget_->FillRoundedRectangle(rr, chipBg.Get());
+                renderTarget_->DrawRoundedRectangle(rr, chipBorder.Get(), 1.0f);
+                float cy = (w.rect.top + w.rect.bottom) * 0.5f;
+                renderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(w.rect.left + 13.0f, cy), 4.5f, 4.5f), dotBr.Get());
+                drawText(w.label, w.rect.left + 23.0f, w.rect.top,
+                         w.rect.right - w.rect.left - 27.0f, w.rect.bottom - w.rect.top,
+                         btnFmt.Get(), w.active ? whiteBrush.Get() : textBrush.Get());
+                break;
+            }
+
+            case WidgetKind::Slider: {
+                float cy = (w.rect.top + w.rect.bottom) * 0.5f;
+                float pad = 7.0f;
+                float left = w.rect.left + pad;
+                float right = w.rect.right - pad;
+                float span = std::max(1.0f, right - left);
+                float ratio = (w.maxVal > w.minVal)
+                                  ? static_cast<float>(w.curVal - w.minVal) / static_cast<float>(w.maxVal - w.minVal)
+                                  : 0.0f;
+                float thumbX = left + span * std::clamp(ratio, 0.0f, 1.0f);
+
+                D2D1_ROUNDED_RECT track = D2D1::RoundedRect(D2D1::RectF(left, cy - 2.5f, right, cy + 2.5f), 2.5f, 2.5f);
+                renderTarget_->FillRoundedRectangle(track, trackBgBrush.Get());
+
+                ComPtr<ID2D1SolidColorBrush> fillBr;
+                D2D1_COLOR_F fillCol = D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, w.dimmed ? 0.35f : 1.0f);
+                if (w.id == kW_SldR) fillCol = D2D1::ColorF(0.94f, 0.27f, 0.27f, 1.0f);
+                else if (w.id == kW_SldG) fillCol = D2D1::ColorF(0.20f, 0.83f, 0.60f, 1.0f);
+                else if (w.id == kW_SldB) fillCol = D2D1::ColorF(0.38f, 0.65f, 0.98f, 1.0f);
+                renderTarget_->CreateSolidColorBrush(fillCol, &fillBr);
+
+                D2D1_ROUNDED_RECT activeTrack = D2D1::RoundedRect(D2D1::RectF(left, cy - 2.5f, thumbX, cy + 2.5f), 2.5f, 2.5f);
+                renderTarget_->FillRoundedRectangle(activeTrack, fillBr.Get());
+
+                // 14dp diameter thumb (7dp radius, 8dp on hover/drag)
+                float thumbR = (hovered || draggingSliderId_ == w.id) ? 8.0f : 7.0f;
+                renderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), whiteBrush.Get());
+                renderTarget_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), fillBr.Get(), 1.8f);
+                break;
+            }
+
+            case WidgetKind::FontDropdown: {
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(w.rect, 6.0f, 6.0f);
+                renderTarget_->FillRoundedRectangle(rr, editBoxBgBrush.Get());
+                renderTarget_->DrawRoundedRectangle(rr, hovered ? accentBrush.Get() : editBoxBorderBrush.Get(), 1.0f);
+                drawText(w.label, w.rect.left + 10.0f, w.rect.top,
+                         w.rect.right - w.rect.left - 28.0f, w.rect.bottom - w.rect.top,
+                         btnFmt.Get(), valueBrush.Get());
+                drawText(L"▾", w.rect.right - 22.0f, w.rect.top, 18.0f, w.rect.bottom - w.rect.top,
+                         btnFmt.Get(), mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_CENTER);
+                break;
+            }
+
+            case WidgetKind::ColorSwatch: {
+                D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(w.rect, 6.0f, 6.0f);
+                ComPtr<ID2D1SolidColorBrush> swBr, swBorder;
+                renderTarget_->CreateSolidColorBrush(w.dotColor, &swBr);
+                renderTarget_->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.70f), &swBorder);
+                renderTarget_->FillRoundedRectangle(rr, swBr.Get());
+                renderTarget_->DrawRoundedRectangle(rr, swBorder.Get(), 1.0f);
+                break;
+            }
+
+            default:
+                break;
+        }
+    }
+
+    HRESULT hr = renderTarget_->EndDraw();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        ReleaseD2D();
+        InitD2D();
+    }
+}
+
+int SettingsDialog::HitTestWidget(float dpX, float dpY) const {
+    for (auto it = widgets_.rbegin(); it != widgets_.rend(); ++it) {
+        if (it->id != kW_None &&
+            dpX >= it->rect.left && dpX <= it->rect.right &&
+            dpY >= it->rect.top && dpY <= it->rect.bottom) {
+            return it->id;
+        }
+    }
+    return kW_None;
+}
+
+void SettingsDialog::UpdateSliderValue(int widgetId, int newVal) {
+    if (widgetId == kW_SldAnimDur || widgetId == kW_SldHoverDelay) {
+        AppConfig cfg = configManager_.GetConfigCopy();
+        if (widgetId == kW_SldAnimDur) cfg.global.animDurationMs = newVal;
+        else cfg.global.hoverDelayMs = newVal;
+        configManager_.UpdateGlobalConfig(cfg.global);
+        if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+        RebuildWidgets();
+        Render();
+        return;
+    }
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    TileBoxConfig* box = GetSelectedBox(cfg);
+    if (box == nullptr) return;
+
+    if (widgetId == kW_SldR || widgetId == kW_SldG || widgetId == kW_SldB) {
+        int r = 0, g = 0, b = 0;
+        ParseHexRgb(GetActiveColorField(*box), r, g, b);
+        if (widgetId == kW_SldR) r = newVal;
+        if (widgetId == kW_SldG) g = newVal;
+        if (widgetId == kW_SldB) b = newVal;
+        std::string hex = FormatHexRgb(r, g, b);
+        GetActiveColorField(*box) = hex;
+        configManager_.UpdateBoxConfig(*box);
+        if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+        SyncEditsFromConfig();
+        RebuildWidgets();
+        Render();
+        return;
+    }
+
+    switch (widgetId) {
+        case kW_SldFontSize: box->fontSize = newVal; break;
+        case kW_SldBgAlpha: box->bgAlpha = static_cast<double>(newVal) / 100.0; break;
+        case kW_SldBoxWidth: box->width = newVal; break;
+        case kW_SldBoxHeight: box->height = newVal; break;
+        case kW_SldBorderWidth: box->borderWidth = static_cast<double>(newVal) / 10.0; break;
+        case kW_SldGridAlpha: box->gridBorderAlpha = static_cast<double>(newVal) / 100.0; break;
+        case kW_SldBorderRadius: box->borderRadius = newVal; break;
+        case kW_SldDotSize: box->dotSize = newVal; break;
+        case kW_SldIconRadius: box->iconRadius = newVal; break;
+        default: return;
+    }
+    configManager_.UpdateBoxConfig(*box);
+    if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+    RebuildWidgets();
+    Render();
+}
+
+void SettingsDialog::ShowFontMenu(const D2D1_RECT_F& anchorDp) {
+    const wchar_t* sysFonts[] = {L"Segoe UI", L"Microsoft YaHei", L"Consolas", L"KaiTi", L"SimSun", L"Arial"};
+    UniqueMenu menu(::CreatePopupMenu());
+    if (!menu) return;
+    for (int i = 0; i < ARRAYSIZE(sysFonts); ++i) {
+        ::AppendMenuW(menu.get(), MF_STRING, 500 + i, sysFonts[i]);
+    }
+    POINT pt{DpToPx(anchorDp.left), DpToPx(anchorDp.bottom)};
+    ::ClientToScreen(hwnd_, &pt);
+    UINT cmd = ::TrackPopupMenu(menu.get(), TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    if (cmd >= 500 && cmd < 500 + ARRAYSIZE(sysFonts)) {
+        AppConfig cfg = configManager_.GetConfigCopy();
+        TileBoxConfig* box = GetSelectedBox(cfg);
+        if (box != nullptr) {
+            box->fontFamily = PathUtils::WideToUtf8(sysFonts[cmd - 500]);
+            box->customFontFile.clear();
+            configManager_.UpdateBoxConfig(*box);
+            if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            RebuildWidgets();
+            Render();
+        }
+    }
+}
+
+void SettingsDialog::OnWidgetClicked(const Widget& w) {
+    AppConfig cfg = configManager_.GetConfigCopy();
+    TileBoxConfig* box = GetSelectedBox(cfg);
+
+    if (w.id >= kW_BoxChipBase && w.kind == WidgetKind::BoxChip) {
+        selectedBoxId_ = w.extraId;
+        SyncEditsFromConfig();
+        RebuildWidgets();
+        Render();
+        return;
+    }
+
+    switch (w.id) {
+        case kW_ToggleHotkey:
+            cfg.global.enableGlobalHotkey = !cfg.global.enableGlobalHotkey;
+            configManager_.UpdateGlobalConfig(cfg.global);
+            if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, true);
+            break;
+
+        case kW_ApplyHotkey: {
+            wchar_t buf[64]{};
+            ::GetWindowTextW(edtHotkey_, buf, ARRAYSIZE(buf));
+            std::string hk = PathUtils::WideToUtf8(buf);
+            if (!ConfigSchema::ParseHotkeyString(hk).valid) {
+                ::MessageBoxW(hwnd_, L"快捷键格式无效，请使用如 Ctrl+Alt+T 的组合。", L"flex-tile", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            cfg.global.hotkey = hk;
+            configManager_.UpdateGlobalConfig(cfg.global);
+            if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, true);
+            break;
+        }
+
+        case kW_TrigClick:
+        case kW_TrigHover:
+            cfg.global.triggerMode = (w.id == kW_TrigHover) ? "hover" : "click";
+            configManager_.UpdateGlobalConfig(cfg.global);
+            if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+            break;
+
+        case kW_EaseOut:
+        case kW_EaseSpring:
+        case kW_EaseLinear:
+            cfg.global.animEasing = (w.id == kW_EaseSpring) ? "spring" : (w.id == kW_EaseLinear ? "linear" : "easeOut");
+            configManager_.UpdateGlobalConfig(cfg.global);
+            if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+            break;
+
+        case kW_ToggleLockPos:
+            cfg.global.lockPosition = !cfg.global.lockPosition;
+            configManager_.UpdateGlobalConfig(cfg.global);
+            if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+            break;
+
+        case kW_ToggleAutoStart:
+            SetAutoStartEnabled(!IsAutoStartEnabled());
+            break;
+
+        case kW_NewBox: {
+            std::wstring newName;
+            if (PromptBoxName(hwnd_, L"新建磁贴盒子", L"新磁贴盒子", newName)) {
+                TileBoxConfig nb;
+                nb.id = "box_" + std::to_string(::GetTickCount64());
+                nb.name = PathUtils::WideToUtf8(newName);
+                nb.x = 120;
+                nb.y = 120;
+                configManager_.AddBox(nb);
+                if (callbacks_.onBoxCreated) callbacks_.onBoxCreated(nb);
+                selectedBoxId_ = nb.id;
+                SyncEditsFromConfig();
+            }
+            break;
+        }
+
+        case kW_RenameBox:
+            if (box != nullptr) {
+                std::wstring newName;
+                if (PromptBoxName(hwnd_, L"重命名磁贴盒子", PathUtils::Utf8ToWide(box->name), newName)) {
+                    box->name = PathUtils::WideToUtf8(newName);
+                    configManager_.UpdateBoxConfig(*box);
+                    if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+                }
+            }
+            break;
+
+        case kW_DeleteBox:
+            if (cfg.boxes.size() <= 1) {
+                ::MessageBoxW(hwnd_, L"至少需要保留一个磁贴盒子。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            if (box != nullptr) {
+                std::string delId = box->id;
+                configManager_.RemoveBox(delId);
+                if (callbacks_.onBoxRemoved) callbacks_.onBoxRemoved(delId);
+                selectedBoxId_.clear();
+                SyncEditsFromConfig();
+            }
+            break;
+
+        case kW_ApplyAll:
+            if (box != nullptr) {
+                configManager_.ApplyStyleToAllBoxes(*box);
+                if (callbacks_.onApplyStyleToAll) callbacks_.onApplyStyleToAll(*box);
+                ::MessageBoxW(hwnd_, L"已将当前盒子的外观样式应用到全部盒子。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+            }
+            break;
+
+        case kW_ShapeLine:
+        case kW_Shape1x1:
+        case kW_Shape2x1:
+        case kW_Shape2x2:
+            if (box != nullptr) {
+                box->shape = (w.id == kW_Shape1x1) ? "1x1" : (w.id == kW_Shape2x1 ? "2x1" : (w.id == kW_Shape2x2 ? "2x2" : "line"));
+                ConfigSchema::GetDefaultSizeForShape(box->shape, box->width, box->height);
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_MatGlass:
+        case kW_MatGhost:
+        case kW_MatSolid:
+            if (box != nullptr) {
+                box->material = (w.id == kW_MatGhost) ? "ghost" : (w.id == kW_MatSolid ? "solid" : "glass");
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_FontDropdown:
+            ShowFontMenu(w.rect);
+            return;
+
+        case kW_ImportFont: {
+            wchar_t fileBuf[MAX_PATH]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"字体文件 (*.ttf;*.otf)\0*.ttf;*.otf\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = ARRAYSIZE(fileBuf);
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (::GetOpenFileNameW(&ofn)) {
+                std::string storedFilename;
+                std::wstring familyName;
+                std::wstring err;
+                if (FontLoader::Instance().ImportFontFile(fileBuf, storedFilename, familyName, err)) {
+                    if (box != nullptr) {
+                        box->customFontFile = storedFilename;
+                        configManager_.UpdateBoxConfig(*box);
+                        if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+                    }
+                } else {
+                    ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 字体导入失败", MB_OK | MB_ICONWARNING);
+                }
+            }
+            break;
+        }
+
+        case kW_Weight400:
+        case kW_Weight700:
+            if (box != nullptr) {
+                box->fontWeight = (w.id == kW_Weight700) ? 700 : 400;
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_ColorTargetBg:
+        case kW_ColorTargetText:
+        case kW_ColorTargetAcc:
+        case kW_ColorTargetBorder:
+            colorTargetIndex_ = w.id - kW_ColorTargetBg;
+            SyncEditsFromConfig();
+            break;
+
+        case kW_ChooseColor:
+            if (box != nullptr) {
+                int r = 28, g = 32, b = 40;
+                ParseHexRgb(GetActiveColorField(*box), r, g, b);
+                static COLORREF customColors[16]{};
+                CHOOSECOLORW cc{};
+                cc.lStructSize = sizeof(cc);
+                cc.hwndOwner = hwnd_;
+                cc.rgbResult = RGB(r, g, b);
+                cc.lpCustColors = customColors;
+                cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+                if (::ChooseColorW(&cc)) {
+                    std::string hex = FormatHexRgb(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult));
+                    ApplyColorChange(hex);
+                    SyncEditsFromConfig();
+                }
+            }
+            break;
+
+        default:
+            break;
+    }
+
+    RebuildWidgets();
+    Render();
 }
 
 void SettingsDialog::ApplyColorChange(const std::string& newHex) {
@@ -558,9 +1101,7 @@ void SettingsDialog::ApplyColorChange(const std::string& newHex) {
     if (box == nullptr) return;
     GetActiveColorField(*box) = newHex;
     configManager_.UpdateBoxConfig(*box);
-    if (callbacks_.onBoxUpdated) {
-        callbacks_.onBoxUpdated(*box);
-    }
+    if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
 }
 
 bool SettingsDialog::ParseHexRgb(const std::string& hex, int& r, int& g, int& b) {
@@ -580,6 +1121,14 @@ std::string SettingsDialog::FormatHexRgb(int r, int g, int b) {
     std::snprintf(buf, sizeof(buf), "#%02X%02X%02X",
                   std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255));
     return buf;
+}
+
+D2D1_COLOR_F SettingsDialog::HexToD2D(const std::string& hex, float alpha) {
+    int r = 28, g = 32, b = 40;
+    ParseHexRgb(hex, r, g, b);
+    return D2D1::ColorF(static_cast<float>(r) / 255.0f,
+                        static_cast<float>(g) / 255.0f,
+                        static_cast<float>(b) / 255.0f, alpha);
 }
 
 bool SettingsDialog::PromptBoxName(HWND owner, const std::wstring& title, const std::wstring& initial, std::wstring& outName) {
@@ -658,63 +1207,110 @@ LRESULT CALLBACK SettingsDialog::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE:
-            CreateControls();
-            PopulateFromConfig(selectedBoxId_);
+            CreateEditControls();
             return 0;
 
-        case WM_CTLCOLORSTATIC: {
-            HWND stc = reinterpret_cast<HWND>(lParam);
-            if (stc == stcColorSwatch_ && swatchBrush_ != nullptr) {
-                return reinterpret_cast<LRESULT>(swatchBrush_);
-            }
-            break;
+        case WM_ERASEBKGND:
+            return 1;
+
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            ::BeginPaint(hwnd_, &ps);
+            Render();
+            ::EndPaint(hwnd_, &ps);
+            return 0;
         }
 
-        case WM_HSCROLL: {
-            if (updatingControls_) return 0;
-            HWND src = reinterpret_cast<HWND>(lParam);
-            UpdateValueLabels();
+        case WM_SIZE:
+            if (renderTarget_) {
+                UINT w = std::max<UINT>(1, LOWORD(lParam));
+                UINT h = std::max<UINT>(1, HIWORD(lParam));
+                renderTarget_->Resize(D2D1::SizeU(w, h));
+            }
+            return 0;
 
-            if (src == sldHoverDelay_ || src == sldAnimDur_) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                cfg.global.hoverDelayMs = static_cast<int>(::SendMessageW(sldHoverDelay_, TBM_GETPOS, 0, 0));
-                cfg.global.animDurationMs = static_cast<int>(::SendMessageW(sldAnimDur_, TBM_GETPOS, 0, 0));
-                configManager_.UpdateGlobalConfig(cfg.global);
-                if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+        case WM_DPICHANGED: {
+            dpi_ = HIWORD(wParam);
+            if (dpi_ == 0) dpi_ = 96;
+            const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
+            ::SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
+                           suggested->right - suggested->left, suggested->bottom - suggested->top,
+                           SWP_NOZORDER | SWP_NOACTIVATE);
+            if (renderTarget_) {
+                renderTarget_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
+            }
+            LayoutEditControls();
+            Render();
+            return 0;
+        }
+
+        case WM_CTLCOLOREDIT: {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            ::SetTextColor(hdc, RGB(248, 250, 252));
+            ::SetBkColor(hdc, RGB(11, 15, 22));
+            return reinterpret_cast<LRESULT>(editBgBrush_);
+        }
+
+        case WM_LBUTTONDOWN: {
+            float dpX = PxToDp(GET_X_LPARAM(lParam));
+            float dpY = PxToDp(GET_Y_LPARAM(lParam));
+            int hitId = HitTestWidget(dpX, dpY);
+            for (const auto& w : widgets_) {
+                if (w.id == hitId && w.kind == WidgetKind::Slider) {
+                    draggingSliderId_ = hitId;
+                    ::SetCapture(hwnd_);
+                    float left = w.rect.left + 7.0f;
+                    float right = w.rect.right - 7.0f;
+                    float ratio = std::clamp((dpX - left) / std::max(1.0f, right - left), 0.0f, 1.0f);
+                    int val = w.minVal + static_cast<int>(std::round(ratio * (w.maxVal - w.minVal)));
+                    UpdateSliderValue(hitId, val);
+                    return 0;
+                }
+            }
+            return 0;
+        }
+
+        case WM_MOUSEMOVE: {
+            float dpX = PxToDp(GET_X_LPARAM(lParam));
+            float dpY = PxToDp(GET_Y_LPARAM(lParam));
+            if (draggingSliderId_ != kW_None) {
+                for (const auto& w : widgets_) {
+                    if (w.id == draggingSliderId_) {
+                        float left = w.rect.left + 7.0f;
+                        float right = w.rect.right - 7.0f;
+                        float ratio = std::clamp((dpX - left) / std::max(1.0f, right - left), 0.0f, 1.0f);
+                        int val = w.minVal + static_cast<int>(std::round(ratio * (w.maxVal - w.minVal)));
+                        if (val != w.curVal) {
+                            UpdateSliderValue(draggingSliderId_, val);
+                        }
+                        break;
+                    }
+                }
                 return 0;
             }
+            int newHover = HitTestWidget(dpX, dpY);
+            if (newHover != hoveredWidgetId_) {
+                hoveredWidgetId_ = newHover;
+                Render();
+            }
+            return 0;
+        }
 
-            if (src == sldR_ || src == sldG_ || src == sldB_) {
-                int r = static_cast<int>(::SendMessageW(sldR_, TBM_GETPOS, 0, 0));
-                int g = static_cast<int>(::SendMessageW(sldG_, TBM_GETPOS, 0, 0));
-                int b = static_cast<int>(::SendMessageW(sldB_, TBM_GETPOS, 0, 0));
-                std::string hex = FormatHexRgb(r, g, b);
-                updatingControls_ = true;
-                ::SetWindowTextW(edtHex_, PathUtils::Utf8ToWide(hex).c_str());
-                ::SetWindowTextW(edtR_, std::to_wstring(r).c_str());
-                ::SetWindowTextW(edtG_, std::to_wstring(g).c_str());
-                ::SetWindowTextW(edtB_, std::to_wstring(b).c_str());
-                swatchColor_ = RGB(r, g, b);
-                if (swatchBrush_) ::DeleteObject(swatchBrush_);
-                swatchBrush_ = ::CreateSolidBrush(swatchColor_);
-                ::InvalidateRect(stcColorSwatch_, nullptr, TRUE);
-                updatingControls_ = false;
-                ApplyColorChange(hex);
+        case WM_LBUTTONUP: {
+            if (draggingSliderId_ != kW_None) {
+                draggingSliderId_ = kW_None;
+                if (::GetCapture() == hwnd_) ::ReleaseCapture();
+                Render();
                 return 0;
             }
-
-            AppConfig cfg = configManager_.GetConfigCopy();
-            TileBoxConfig* box = GetSelectedBox(cfg);
-            if (box != nullptr) {
-                box->fontSize = static_cast<int>(::SendMessageW(sldFontSize_, TBM_GETPOS, 0, 0));
-                box->bgAlpha = static_cast<double>(::SendMessageW(sldBgAlpha_, TBM_GETPOS, 0, 0)) / 100.0;
-                box->borderWidth = static_cast<double>(::SendMessageW(sldBorderWidth_, TBM_GETPOS, 0, 0)) / 10.0;
-                box->gridBorderAlpha = static_cast<double>(::SendMessageW(sldGridAlpha_, TBM_GETPOS, 0, 0)) / 100.0;
-                box->borderRadius = static_cast<int>(::SendMessageW(sldBorderRadius_, TBM_GETPOS, 0, 0));
-                box->dotSize = static_cast<int>(::SendMessageW(sldDotSize_, TBM_GETPOS, 0, 0));
-                box->iconRadius = static_cast<int>(::SendMessageW(sldIconRadius_, TBM_GETPOS, 0, 0));
-                configManager_.UpdateBoxConfig(*box);
-                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            float dpX = PxToDp(GET_X_LPARAM(lParam));
+            float dpY = PxToDp(GET_Y_LPARAM(lParam));
+            int hitId = HitTestWidget(dpX, dpY);
+            for (const auto& w : widgets_) {
+                if (w.id == hitId && w.kind != WidgetKind::Slider) {
+                    OnWidgetClicked(w);
+                    break;
+                }
             }
             return 0;
         }
@@ -724,213 +1320,25 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             int id = LOWORD(wParam);
             int code = HIWORD(wParam);
 
-            if (id == kIdChkEnableHotkey && code == BN_CLICKED) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                cfg.global.enableGlobalHotkey = (::SendMessageW(chkEnableHotkey_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                configManager_.UpdateGlobalConfig(cfg.global);
-                if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, true);
-                return 0;
-            }
-            if (id == kIdBtnApplyHotkey && code == BN_CLICKED) {
-                wchar_t buf[64]{};
-                ::GetWindowTextW(edtHotkey_, buf, ARRAYSIZE(buf));
-                std::string hk = PathUtils::WideToUtf8(buf);
-                if (!ConfigSchema::ParseHotkeyString(hk).valid) {
-                    ::MessageBoxW(hwnd_, L"快捷键格式无效，请使用如 Ctrl+Alt+T 的组合。", L"flex-tile", MB_OK | MB_ICONWARNING);
-                    return 0;
-                }
-                AppConfig cfg = configManager_.GetConfigCopy();
-                cfg.global.hotkey = hk;
-                configManager_.UpdateGlobalConfig(cfg.global);
-                if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, true);
-                return 0;
-            }
-            if ((id == kIdCmbTriggerMode || id == kIdCmbEasing) && code == CBN_SELCHANGE) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                int trigIdx = static_cast<int>(::SendMessageW(cmbTriggerMode_, CB_GETCURSEL, 0, 0));
-                cfg.global.triggerMode = (trigIdx == 1) ? "hover" : "click";
-                int easeIdx = static_cast<int>(::SendMessageW(cmbEasing_, CB_GETCURSEL, 0, 0));
-                cfg.global.animEasing = (easeIdx == 1) ? "spring" : (easeIdx == 2 ? "linear" : "easeOut");
-                configManager_.UpdateGlobalConfig(cfg.global);
-                if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
-                return 0;
-            }
-            if (id == kIdChkLockPos && code == BN_CLICKED) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                cfg.global.lockPosition = (::SendMessageW(chkLockPos_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                configManager_.UpdateGlobalConfig(cfg.global);
-                if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
-                return 0;
-            }
-            if (id == kIdChkAutoStart && code == BN_CLICKED) {
-                bool enable = (::SendMessageW(chkAutoStart_, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                SetAutoStartEnabled(enable);
-                return 0;
-            }
-            if (id == kIdCmbBoxSelect && code == CBN_SELCHANGE) {
-                int idx = static_cast<int>(::SendMessageW(cmbBoxSelect_, CB_GETCURSEL, 0, 0));
-                AppConfig cfg = configManager_.GetConfigCopy();
-                if (idx >= 0 && idx < static_cast<int>(cfg.boxes.size())) {
-                    selectedBoxId_ = cfg.boxes[idx].id;
-                    PopulateBoxControls();
-                }
-                return 0;
-            }
-            if (id == kIdBtnNewBox && code == BN_CLICKED) {
-                std::wstring newName;
-                if (PromptBoxName(hwnd_, L"新建磁贴盒子", L"新磁贴盒子", newName)) {
-                    TileBoxConfig nb;
-                    nb.id = "box_" + std::to_string(::GetTickCount64());
-                    nb.name = PathUtils::WideToUtf8(newName);
-                    nb.x = 120;
-                    nb.y = 120;
-                    configManager_.AddBox(nb);
-                    if (callbacks_.onBoxCreated) callbacks_.onBoxCreated(nb);
-                    PopulateFromConfig(nb.id);
-                }
-                return 0;
-            }
-            if (id == kIdBtnRenameBox && code == BN_CLICKED) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                TileBoxConfig* box = GetSelectedBox(cfg);
-                if (box != nullptr) {
-                    std::wstring newName;
-                    if (PromptBoxName(hwnd_, L"重命名磁贴盒子", PathUtils::Utf8ToWide(box->name), newName)) {
-                        box->name = PathUtils::WideToUtf8(newName);
-                        configManager_.UpdateBoxConfig(*box);
-                        if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
-                        PopulateFromConfig(box->id);
-                    }
-                }
-                return 0;
-            }
-            if (id == kIdBtnDeleteBox && code == BN_CLICKED) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                if (cfg.boxes.size() <= 1) {
-                    ::MessageBoxW(hwnd_, L"至少需要保留一个磁贴盒子。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
-                    return 0;
-                }
-                std::string delId = selectedBoxId_;
-                configManager_.RemoveBox(delId);
-                if (callbacks_.onBoxRemoved) callbacks_.onBoxRemoved(delId);
-                PopulateFromConfig("");
-                return 0;
-            }
-            if ((id == kIdCmbShape || id == kIdCmbMaterial || id == kIdCmbFontFamily || id == kIdCmbFontWeight) &&
-                code == CBN_SELCHANGE) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                TileBoxConfig* box = GetSelectedBox(cfg);
-                if (box != nullptr) {
-                    int sIdx = static_cast<int>(::SendMessageW(cmbShape_, CB_GETCURSEL, 0, 0));
-                    const char* shapes[] = {"line", "1x1", "2x1", "2x2"};
-                    if (sIdx >= 0 && sIdx < 4) box->shape = shapes[sIdx];
-
-                    int mIdx = static_cast<int>(::SendMessageW(cmbMaterial_, CB_GETCURSEL, 0, 0));
-                    const char* mats[] = {"glass", "ghost", "solid"};
-                    if (mIdx >= 0 && mIdx < 3) box->material = mats[mIdx];
-
-                    int fIdx = static_cast<int>(::SendMessageW(cmbFontFamily_, CB_GETCURSEL, 0, 0));
-                    if (fIdx >= 0) {
-                        wchar_t fBuf[64]{};
-                        ::SendMessageW(cmbFontFamily_, CB_GETLBTEXT, fIdx, reinterpret_cast<LPARAM>(fBuf));
-                        box->fontFamily = PathUtils::WideToUtf8(fBuf);
-                    }
-                    if (id == kIdCmbFontFamily) {
-                        box->customFontFile.clear();
-                        ::SetWindowTextW(lblCustomFont_, L"(使用系统字体)");
-                    }
-
-                    int wIdx = static_cast<int>(::SendMessageW(cmbFontWeight_, CB_GETCURSEL, 0, 0));
-                    box->fontWeight = (wIdx == 1) ? 700 : 400;
-
-                    configManager_.UpdateBoxConfig(*box);
-                    if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
-                }
-                return 0;
-            }
-            if (id == kIdBtnImportFont && code == BN_CLICKED) {
-                wchar_t fileBuf[MAX_PATH]{};
-                OPENFILENAMEW ofn{};
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = hwnd_;
-                ofn.lpstrFilter = L"字体文件 (*.ttf;*.otf)\0*.ttf;*.otf\0";
-                ofn.lpstrFile = fileBuf;
-                ofn.nMaxFile = ARRAYSIZE(fileBuf);
-                ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-                if (::GetOpenFileNameW(&ofn)) {
-                    std::string storedFilename;
-                    std::wstring familyName;
-                    std::wstring err;
-                    if (FontLoader::Instance().ImportFontFile(fileBuf, storedFilename, familyName, err)) {
-                        AppConfig cfg = configManager_.GetConfigCopy();
-                        TileBoxConfig* box = GetSelectedBox(cfg);
-                        if (box != nullptr) {
-                            box->customFontFile = storedFilename;
-                            configManager_.UpdateBoxConfig(*box);
-                            if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
-                            ::SetWindowTextW(lblCustomFont_, PathUtils::Utf8ToWide(storedFilename).c_str());
-                        }
-                    } else {
-                        ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 字体导入失败", MB_OK | MB_ICONWARNING);
-                    }
-                }
-                return 0;
-            }
-            if (id == kIdBtnApplyAll && code == BN_CLICKED) {
-                AppConfig cfg = configManager_.GetConfigCopy();
-                TileBoxConfig* box = GetSelectedBox(cfg);
-                if (box != nullptr) {
-                    configManager_.ApplyStyleToAllBoxes(*box);
-                    if (callbacks_.onApplyStyleToAll) callbacks_.onApplyStyleToAll(*box);
-                    ::MessageBoxW(hwnd_, L"已将当前盒子的材质、颜色、字体与几何样式同步到全部盒子。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
-                }
-                return 0;
-            }
-            if (id == kIdCmbColorTarget && code == CBN_SELCHANGE) {
-                colorTargetIndex_ = static_cast<int>(::SendMessageW(cmbColorTarget_, CB_GETCURSEL, 0, 0));
-                PopulateColorControls();
-                return 0;
-            }
-            if (id == kIdBtnChooseColor && code == BN_CLICKED) {
-                static COLORREF customColors[16]{};
-                CHOOSECOLORW cc{};
-                cc.lStructSize = sizeof(cc);
-                cc.hwndOwner = hwnd_;
-                cc.rgbResult = swatchColor_;
-                cc.lpCustColors = customColors;
-                cc.Flags = CC_FULLOPEN | CC_RGBINIT;
-                if (::ChooseColorW(&cc)) {
-                    int r = GetRValue(cc.rgbResult);
-                    int g = GetGValue(cc.rgbResult);
-                    int b = GetBValue(cc.rgbResult);
-                    std::string hex = FormatHexRgb(r, g, b);
-                    ApplyColorChange(hex);
-                    PopulateColorControls();
-                }
-                return 0;
-            }
             if (id == kIdEdtHex && code == EN_CHANGE) {
                 wchar_t buf[16]{};
                 ::GetWindowTextW(edtHex_, buf, ARRAYSIZE(buf));
                 std::string hex = PathUtils::WideToUtf8(buf);
                 int r = 0, g = 0, b = 0;
                 if (ParseHexRgb(hex, r, g, b)) {
+                    std::string normHex = FormatHexRgb(r, g, b);
                     updatingControls_ = true;
-                    ::SendMessageW(sldR_, TBM_SETPOS, TRUE, r);
-                    ::SendMessageW(sldG_, TBM_SETPOS, TRUE, g);
-                    ::SendMessageW(sldB_, TBM_SETPOS, TRUE, b);
                     ::SetWindowTextW(edtR_, std::to_wstring(r).c_str());
                     ::SetWindowTextW(edtG_, std::to_wstring(g).c_str());
                     ::SetWindowTextW(edtB_, std::to_wstring(b).c_str());
-                    swatchColor_ = RGB(r, g, b);
-                    if (swatchBrush_) ::DeleteObject(swatchBrush_);
-                    swatchBrush_ = ::CreateSolidBrush(swatchColor_);
-                    ::InvalidateRect(stcColorSwatch_, nullptr, TRUE);
                     updatingControls_ = false;
-                    ApplyColorChange(FormatHexRgb(r, g, b));
+                    ApplyColorChange(normHex);
+                    RebuildWidgets();
+                    Render();
                 }
                 return 0;
             }
+
             if ((id == kIdEdtR || id == kIdEdtG || id == kIdEdtB) && code == EN_CHANGE) {
                 auto readEdit = [](HWND h) {
                     wchar_t b[16]{};
@@ -942,16 +1350,11 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 int b = readEdit(edtB_);
                 std::string hex = FormatHexRgb(r, g, b);
                 updatingControls_ = true;
-                ::SendMessageW(sldR_, TBM_SETPOS, TRUE, r);
-                ::SendMessageW(sldG_, TBM_SETPOS, TRUE, g);
-                ::SendMessageW(sldB_, TBM_SETPOS, TRUE, b);
                 ::SetWindowTextW(edtHex_, PathUtils::Utf8ToWide(hex).c_str());
-                swatchColor_ = RGB(r, g, b);
-                if (swatchBrush_) ::DeleteObject(swatchBrush_);
-                swatchBrush_ = ::CreateSolidBrush(swatchColor_);
-                ::InvalidateRect(stcColorSwatch_, nullptr, TRUE);
                 updatingControls_ = false;
                 ApplyColorChange(hex);
+                RebuildWidgets();
+                Render();
                 return 0;
             }
             break;
@@ -963,16 +1366,17 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
+            ReleaseD2D();
             hwnd_ = nullptr;
-            if (uiFont_ != nullptr) {
-                ::DeleteObject(uiFont_);
-                uiFont_ = nullptr;
+            if (editFont_ != nullptr) {
+                ::DeleteObject(editFont_);
+                editFont_ = nullptr;
             }
-            if (swatchBrush_ != nullptr) {
-                ::DeleteObject(swatchBrush_);
-                swatchBrush_ = nullptr;
+            if (editBgBrush_ != nullptr) {
+                ::DeleteObject(editBgBrush_);
+                editBgBrush_ = nullptr;
             }
-            Logger::Info(L"SettingsDialog destroyed and resources released");
+            Logger::Info(L"Polished Direct2D SettingsDialog destroyed and resources released");
             if (callbacks_.onClosed) {
                 callbacks_.onClosed();
             }

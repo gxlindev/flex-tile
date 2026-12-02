@@ -39,6 +39,7 @@ public:
     void ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle);
     void UpdateBoxPosition(const std::string& boxId, int x, int y);
     void UpdateBoxPlacement(const std::string& boxId, const std::string& monitorId, int x, int y);
+    void UpdateBoxSize(const std::string& boxId, int width, int height);
     int AddTileItems(const std::string& boxId, const std::vector<TileItemConfig>& newItems);
     void ReorderTileItem(const std::string& boxId, int fromIndex, int toIndex);
     void RenameTileItem(const std::string& boxId, const std::string& itemId, const std::string& newTitle);

@@ -1,6 +1,7 @@
 #include "core/DesktopManager.h"
 #include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
+#include "resource.h"
 #include "shell/IconCache.h"
 #include "ui/FontLoader.h"
 #include "utils/Logger.h"
@@ -174,8 +175,12 @@ void DesktopManager::CreateTrayIcon() {
     nid.uID = kTrayIconId;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = kTrayCallbackMsg;
-    nid.hIcon = ::LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(nid.szTip, L"flex-tile (M1 Prototype)");
+    HICON appIcon = static_cast<HICON>(::LoadImageW(
+        hInstance_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+        ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON),
+        LR_DEFAULTCOLOR | LR_SHARED));
+    nid.hIcon = appIcon ? appIcon : ::LoadIconW(nullptr, IDI_APPLICATION);
+    wcscpy_s(nid.szTip, L"flex-tile");
 
     if (::Shell_NotifyIconW(NIM_ADD, &nid)) {
         trayAdded_ = true;
@@ -286,6 +291,12 @@ std::unique_ptr<TileWindow> DesktopManager::CreateSingleTileWindow(const TileBox
     TileCallbacks cbs;
     cbs.onPlacementChanged = [this](const std::string& boxId, const std::string& monId, int dpX, int dpY) {
         configManager_.UpdateBoxPlacement(boxId, monId, dpX, dpY);
+    };
+    cbs.onSizeChanged = [this](const std::string& boxId, int widthDp, int heightDp) {
+        configManager_.UpdateBoxSize(boxId, widthDp, heightDp);
+        if (settingsDialog_ && settingsDialog_->IsOpen()) {
+            settingsDialog_->SelectBox(boxId);
+        }
     };
     cbs.onAddItems = [this](const std::string& boxId, const std::vector<TileItemConfig>& added) {
         configManager_.AddTileItems(boxId, added);

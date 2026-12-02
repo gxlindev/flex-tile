@@ -396,6 +396,21 @@ void ConfigManager::UpdateBoxPlacement(const std::string& boxId, const std::stri
     RequestSave();
 }
 
+void ConfigManager::UpdateBoxSize(const std::string& boxId, int width, int height) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& box : config_.boxes) {
+            if (box.id == boxId) {
+                box.width = width;
+                box.height = height;
+                dirty_ = true;
+                break;
+            }
+        }
+    }
+    RequestSave();
+}
+
 int ConfigManager::AddTileItems(const std::string& boxId, const std::vector<TileItemConfig>& newItems) {
     int added = 0;
     {

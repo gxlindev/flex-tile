@@ -23,11 +23,13 @@ add_executable(flex-tile WIN32
     src/ui/TileWindow.cpp
     src/ui/SettingsDialog.cpp
     src/ui/FontLoader.cpp
+    resources/app.rc
     app.manifest
 )
 
 target_include_directories(flex-tile PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/resources
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party
 )
 
