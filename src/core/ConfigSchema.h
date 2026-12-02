@@ -58,6 +58,13 @@ struct TileBoxConfig {
     std::string itemCustomFontFile;
     int itemFontSize = 12;
     int itemFontWeight = 400;
+    int paddingTop = 12;
+    int paddingRight = 12;
+    int paddingBottom = 12;
+    int paddingLeft = 12;
+    int headerGap = 10;
+    int headerOffsetX = 0;
+    int itemGap = 8;
     std::vector<TileItemConfig> items;
     std::vector<HexCoord> decorativeHexes;
 };
@@ -70,7 +77,8 @@ struct GlobalConfig {
     std::string animEasing = "easeOut";  // "easeOut", "spring", "linear"
     int hoverDelayMs = 220;
     bool lockPosition = false;
-    std::vector<int> panelLeftOrder = {1, 2};
+    bool advancedSettingsMode = false;
+    std::vector<int> panelLeftOrder = {1, 2, 6};
     std::vector<int> panelRightOrder = {3, 4, 5};
     std::vector<int> panelCollapsedIds;
 };

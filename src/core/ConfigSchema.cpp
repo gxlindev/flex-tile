@@ -190,15 +190,16 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
                 cfg.global.animEasing = getStr(g, "animEasing", "easeOut");
                 cfg.global.hoverDelayMs = std::clamp(getInt(g, "hoverDelayMs", 220), 0, 2000);
                 cfg.global.lockPosition = getBool(g, "lockPosition", false);
+                cfg.global.advancedSettingsMode = getBool(g, "advancedSettingsMode", false);
 
                 std::vector<int> leftOrd;
                 std::vector<int> rightOrd;
-                bool seen[6]{};
+                bool seen[7]{};
                 if (g.contains("panelLeftOrder") && g["panelLeftOrder"].is_array()) {
                     for (const auto& v : g["panelLeftOrder"].items_array()) {
                         if (v.is_number_integer()) {
                             int id = v.get<int>();
-                            if (id >= 1 && id <= 5 && !seen[id]) {
+                            if (id >= 1 && id <= 6 && !seen[id]) {
                                 seen[id] = true;
                                 leftOrd.push_back(id);
                             }
@@ -209,14 +210,18 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
                     for (const auto& v : g["panelRightOrder"].items_array()) {
                         if (v.is_number_integer()) {
                             int id = v.get<int>();
-                            if (id >= 1 && id <= 5 && !seen[id]) {
+                            if (id >= 1 && id <= 6 && !seen[id]) {
                                 seen[id] = true;
                                 rightOrd.push_back(id);
                             }
                         }
                     }
                 }
-                if (leftOrd.size() + rightOrd.size() == 5) {
+                if (leftOrd.size() + rightOrd.size() == 5 && !seen[6]) {
+                    leftOrd.push_back(6);
+                    seen[6] = true;
+                }
+                if (leftOrd.size() + rightOrd.size() == 6) {
                     cfg.global.panelLeftOrder = std::move(leftOrd);
                     cfg.global.panelRightOrder = std::move(rightOrd);
                 }
@@ -225,7 +230,7 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
                     for (const auto& v : g["panelCollapsedIds"].items_array()) {
                         if (v.is_number_integer()) {
                             int id = v.get<int>();
-                            if (id >= 1 && id <= 5 &&
+                            if (id >= 1 && id <= 6 &&
                                 std::find(cfg.global.panelCollapsedIds.begin(), cfg.global.panelCollapsedIds.end(), id) == cfg.global.panelCollapsedIds.end()) {
                                 cfg.global.panelCollapsedIds.push_back(id);
                             }
@@ -283,6 +288,13 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
                     box.itemCustomFontFile = getStr(b, "itemCustomFontFile", "");
                     box.itemFontSize = std::clamp(getInt(b, "itemFontSize", 12), 9, 20);
                     box.itemFontWeight = std::clamp(getInt(b, "itemFontWeight", 400), 100, 900);
+                    box.paddingTop = std::clamp(getInt(b, "paddingTop", 12), 0, 48);
+                    box.paddingRight = std::clamp(getInt(b, "paddingRight", 12), 0, 48);
+                    box.paddingBottom = std::clamp(getInt(b, "paddingBottom", 12), 0, 48);
+                    box.paddingLeft = std::clamp(getInt(b, "paddingLeft", 12), 0, 48);
+                    box.headerGap = std::clamp(getInt(b, "headerGap", 10), 0, 40);
+                    box.headerOffsetX = std::clamp(getInt(b, "headerOffsetX", 0), -80, 80);
+                    box.itemGap = std::clamp(getInt(b, "itemGap", 8), 0, 32);
 
                     if (b.contains("items") && b["items"].is_array()) {
                         for (const auto& it : b["items"].items_array()) {
@@ -357,6 +369,7 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
     g["animEasing"] = config.global.animEasing;
     g["hoverDelayMs"] = config.global.hoverDelayMs;
     g["lockPosition"] = config.global.lockPosition;
+    g["advancedSettingsMode"] = config.global.advancedSettingsMode;
 
     nlohmann::json leftArr = nlohmann::json::array();
     for (int id : config.global.panelLeftOrder) leftArr.push_back(id);
@@ -405,6 +418,13 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["itemCustomFontFile"] = b.itemCustomFontFile;
         jb["itemFontSize"] = b.itemFontSize;
         jb["itemFontWeight"] = b.itemFontWeight;
+        jb["paddingTop"] = b.paddingTop;
+        jb["paddingRight"] = b.paddingRight;
+        jb["paddingBottom"] = b.paddingBottom;
+        jb["paddingLeft"] = b.paddingLeft;
+        jb["headerGap"] = b.headerGap;
+        jb["headerOffsetX"] = b.headerOffsetX;
+        jb["itemGap"] = b.itemGap;
 
         nlohmann::json items = nlohmann::json::array();
         for (const auto& it : b.items) {

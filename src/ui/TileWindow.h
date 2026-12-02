@@ -136,6 +136,7 @@ private:
         const D2D1_RECT_F& rect, float rTL, float rTR, float rBR, float rBL) const;
     ComPtr<ID2D1PathGeometry> CreateHexagonGeometry(float cx, float cy, float radiusDp) const;
     void ResolveHoneycombCoords(std::vector<HexCoord>& outItemCoords) const;
+    void EnsureHoneycombCoordsPinned();
     void ComputeHoneycombLayoutBounds(float& outMinX, float& outMaxX, float& outMinY, float& outMaxY) const;
     D2D1_POINT_2F HexToDp(int q, int r) const;
     HexCoord DpToHex(float dpX, float dpY) const;

@@ -102,6 +102,16 @@ private:
         kW_CenterBox = 155,
         kW_SaveLayout = 156,
         kW_SaveLayoutBackup = 157,
+        kW_ModeSimple = 158,
+        kW_ModeAdvanced = 159,
+
+        kW_SldPadTop = 160,
+        kW_SldPadBottom = 161,
+        kW_SldPadLeft = 162,
+        kW_SldPadRight = 163,
+        kW_SldHeaderGap = 164,
+        kW_SldHeaderOffsetX = 165,
+        kW_SldItemGap = 166,
 
         kW_ImportFont = 50,
         kW_FontDropdown = 51,
@@ -223,6 +233,7 @@ private:
     D2D1_RECT_F card3_{};
     D2D1_RECT_F card4_{};
     D2D1_RECT_F card5_{};
+    D2D1_RECT_F card6_{};
     float chipsBottomY_ = 436.0f;
     std::vector<Widget> widgets_;
 };

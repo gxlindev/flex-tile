@@ -33,7 +33,7 @@ constexpr float kHexRadiusDp = 38.0f;
 constexpr float kHexGapDp = 4.0f;
 constexpr float kHexSqrt3 = 1.7320508f;
 constexpr float kHexSizeDp = kHexRadiusDp + kHexGapDp / kHexSqrt3; // ~40.31dp
-constexpr float kHexPadSideDp = 76.0f;
+constexpr float kHexPadSideDp = 106.0f; // 1.5 rings margin around outermost hex centers
 
 enum ItemMenuCmd : UINT {
     kCmdOpenLocation = 2001,
@@ -54,17 +54,18 @@ enum ItemMenuCmd : UINT {
     kCmdSaveLayout = 2019
 };
 
-void ComputeRadialParams(int n, float sweepDeg, float& outInnerR, float& outOuterR,
+void ComputeRadialParams(int n, float sweepDeg, float itemGap, float& outInnerR, float& outOuterR,
                          bool& outDualRing, int& outInnerCount) {
     constexpr float kDegToRad = 3.14159265f / 180.0f;
     float arcSpan = std::max(0.2f, sweepDeg * kDegToRad);
-    float singleR = std::max(95.0f, (static_cast<float>(std::max(1, n)) * 68.0f) / arcSpan);
+    float minSpacing = 60.0f + std::max(0.0f, itemGap);
+    float singleR = std::max(95.0f, (static_cast<float>(std::max(1, n)) * minSpacing) / arcSpan);
     if (singleR > 165.0f && n >= 2) {
         outDualRing = true;
         outInnerCount = std::max(1, static_cast<int>(std::floor(static_cast<float>(n) * 0.38f)));
         int nOuter = n - outInnerCount;
-        outInnerR = std::max(88.0f, (static_cast<float>(outInnerCount) * 64.0f) / arcSpan);
-        outOuterR = std::max(outInnerR + 68.0f, (static_cast<float>(nOuter) * 68.0f) / arcSpan);
+        outInnerR = std::max(88.0f, (static_cast<float>(outInnerCount) * (minSpacing - 4.0f)) / arcSpan);
+        outOuterR = std::max(outInnerR + minSpacing, (static_cast<float>(nOuter) * minSpacing) / arcSpan);
     } else {
         outDualRing = false;
         outInnerCount = n;
@@ -180,9 +181,26 @@ void TileWindow::UpdateBoxConfig(const TileBoxConfig& boxConfig) {
     bool posChanged = (config_.x != boxConfig.x ||
                        config_.y != boxConfig.y ||
                        config_.monitorId != boxConfig.monitorId);
+    bool boxModelChanged = (config_.paddingTop != boxConfig.paddingTop ||
+                          config_.paddingRight != boxConfig.paddingRight ||
+                          config_.paddingBottom != boxConfig.paddingBottom ||
+                          config_.paddingLeft != boxConfig.paddingLeft ||
+                          config_.headerGap != boxConfig.headerGap ||
+                          config_.headerOffsetX != boxConfig.headerOffsetX ||
+                          config_.itemGap != boxConfig.itemGap ||
+                          config_.expandLayout != boxConfig.expandLayout);
     config_ = boxConfig;
+    if (config_.expandLayout == "honeycomb") {
+        EnsureHoneycombCoordsPinned();
+    }
     if (hwnd_ != nullptr) {
-        if ((sizeChanged || posChanged) && !expanded_ && isInitialized_) {
+        if (expanded_ && isInitialized_ && boxModelChanged) {
+            ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
+            int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
+            int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
+            ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+            ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+        } else if ((sizeChanged || posChanged) && !expanded_ && isInitialized_) {
             float w = 0.0f, h = 0.0f;
             GetCurrentSizeDp(w, h);
             int pw = DpToPx(static_cast<int>(std::round(w)));
@@ -212,20 +230,30 @@ void TileWindow::GetCollapsedSizeDp(int& outWidthDp, int& outHeightDp) const {
 
 void TileWindow::GetExpandedSizeDp(int& outWidthDp, int& outHeightDp) const {
     int itemCount = static_cast<int>(config_.items.size());
+    float padT = static_cast<float>(config_.paddingTop);
+    float padR = static_cast<float>(config_.paddingRight);
+    float padB = static_cast<float>(config_.paddingBottom);
+    float padL = static_cast<float>(config_.paddingLeft);
+    float hdrH = 28.0f;
+    float hdrGap = static_cast<float>(config_.headerGap);
+    float contentTop = padT + hdrH + hdrGap;
+    float gap = static_cast<float>(config_.itemGap);
+
     if (config_.expandLayout == "horizontal") {
         int cols = std::max(1, itemCount);
-        outWidthDp = std::max(220, static_cast<int>(kExpandedPadDp * 2 + cols * kCellWidthDp + (cols - 1) * kCellGapDp));
-        outHeightDp = static_cast<int>(kExpandedHeaderDp + kCellHeightDp + kExpandedPadDp);
+        outWidthDp = std::max(220, static_cast<int>(std::ceil(padL + padR + cols * kCellWidthDp + (cols - 1) * gap)));
+        outHeightDp = static_cast<int>(std::ceil(contentTop + kCellHeightDp + padB));
     } else if (config_.expandLayout == "vertical") {
         constexpr int kMaxVertRows = 7;
         int rows = std::max(1, std::min(itemCount, kMaxVertRows));
-        outWidthDp = 268;
-        outHeightDp = static_cast<int>(kExpandedHeaderDp + rows * 40.0f + kExpandedPadDp);
+        float rowStep = 32.0f + gap;
+        outWidthDp = std::max(240, static_cast<int>(std::ceil(padL + 244.0f + padR)));
+        outHeightDp = static_cast<int>(std::ceil(contentTop + rows * rowStep + padB));
     } else if (config_.expandLayout == "radial") {
         float rIn = 95.0f, rOut = 95.0f;
         bool dual = false;
         int inCnt = 0;
-        ComputeRadialParams(itemCount, radialSweepDeg_ > 1.0f ? radialSweepDeg_ : 360.0f, rIn, rOut, dual, inCnt);
+        ComputeRadialParams(itemCount, radialSweepDeg_ > 1.0f ? radialSweepDeg_ : 360.0f, gap, rIn, rOut, dual, inCnt);
         float maxR = dual ? rOut : rIn;
         int side = static_cast<int>(std::ceil((maxR + 58.0f) * 2.0f));
         outWidthDp = side;
@@ -233,14 +261,15 @@ void TileWindow::GetExpandedSizeDp(int& outWidthDp, int& outHeightDp) const {
     } else if (config_.expandLayout == "honeycomb") {
         float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
         ComputeHoneycombLayoutBounds(minX, maxX, minY, maxY);
-        outWidthDp = std::max(260, static_cast<int>(std::ceil((maxX - minX) + (kHexRadiusDp + kHexPadSideDp) * 2.0f)));
-        outHeightDp = std::max(220, static_cast<int>(std::ceil(kExpandedHeaderDp + (maxY - minY) + (kHexRadiusDp + kHexPadSideDp) * 2.0f)));
+        constexpr float kHexDragMargin = 76.0f;
+        outWidthDp = std::max(260, static_cast<int>(std::ceil((maxX - minX) + kHexRadiusDp * 2.0f + padL + padR + kHexDragMargin * 2.0f)));
+        outHeightDp = std::max(220, static_cast<int>(std::ceil((maxY - minY) + kHexRadiusDp * 2.0f + padT + padB + hdrH + hdrGap + kHexDragMargin * 2.0f)));
     } else {
         int rows = std::max(1, (itemCount + kColumns - 1) / kColumns);
         int visibleRows = std::min(rows, kMaxVisibleRows);
-        float gridH = visibleRows * kCellHeightDp + std::max(0, visibleRows - 1) * kCellGapDp;
-        outWidthDp = static_cast<int>(kExpandedWidthDp);
-        outHeightDp = static_cast<int>(kExpandedHeaderDp + gridH + kExpandedPadDp);
+        float gridH = visibleRows * kCellHeightDp + std::max(0, visibleRows - 1) * gap;
+        outWidthDp = static_cast<int>(std::ceil(padL + kColumns * kCellWidthDp + (kColumns - 1) * gap + padR));
+        outHeightDp = static_cast<int>(std::ceil(contentTop + gridH + padB));
     }
 }
 
@@ -280,7 +309,7 @@ void TileWindow::ComputeExpandedBoundsPx(const RECT& collapsedPx, RECT& outExpan
         else if (nearBottom) { radialStartDeg_ = 180.0f; radialSweepDeg_ = 180.0f; }
         else { radialStartDeg_ = -90.0f; radialSweepDeg_ = 360.0f; }
 
-        ComputeRadialParams(itemCount, radialSweepDeg_,
+        ComputeRadialParams(itemCount, radialSweepDeg_, static_cast<float>(config_.itemGap),
                             radialRadiusDp_, radialOuterRadiusDp_, radialDualRing_, radialInnerCount_);
         float maxR = radialDualRing_ ? radialOuterRadiusDp_ : radialRadiusDp_;
         int sideDp = static_cast<int>(std::ceil((maxR + 58.0f) * 2.0f));
@@ -304,9 +333,15 @@ void TileWindow::ComputeExpandedBoundsPx(const RECT& collapsedPx, RECT& outExpan
         outExpandedPx = RECT{x, y, x + expW_px, y + expH_px};
         float actualW = PxToDpFloat(expW_px);
         float actualH = PxToDpFloat(expH_px);
+        float padT = static_cast<float>(config_.paddingTop);
+        float padB = static_cast<float>(config_.paddingBottom);
+        float padL = static_cast<float>(config_.paddingLeft);
+        float padR = static_cast<float>(config_.paddingRight);
+        float hdrH = 28.0f;
+        float hdrGap = static_cast<float>(config_.headerGap);
         honeycombOriginDp_ = D2D1::Point2F(
-            actualW * 0.5f - (minX + maxX) * 0.5f,
-            kExpandedHeaderDp + (actualH - kExpandedHeaderDp) * 0.5f - (minY + maxY) * 0.5f);
+            padL + (actualW - padL - padR) * 0.5f - (minX + maxX) * 0.5f,
+            padT + hdrH + hdrGap + (actualH - padT - hdrH - hdrGap - padB) * 0.5f - (minY + maxY) * 0.5f);
         return;
     }
 
@@ -359,22 +394,30 @@ void TileWindow::GetCurrentSizeDp(float& outWidthDp, float& outHeightDp) const {
 
 int TileWindow::GetMaxScrollDp() const {
     int itemCount = static_cast<int>(config_.items.size());
+    float padT = static_cast<float>(config_.paddingTop);
+    float padR = static_cast<float>(config_.paddingRight);
+    float padB = static_cast<float>(config_.paddingBottom);
+    float padL = static_cast<float>(config_.paddingLeft);
+    float contentTop = padT + 28.0f + static_cast<float>(config_.headerGap);
+    float gap = static_cast<float>(config_.itemGap);
+
     if (config_.expandLayout == "horizontal") {
-        float totalW = kExpandedPadDp * 2 + itemCount * kCellWidthDp + std::max(0, itemCount - 1) * kCellGapDp;
+        float totalW = padL + padR + itemCount * kCellWidthDp + std::max(0, itemCount - 1) * gap;
         float curW = PxToDpFloat(std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left));
         return std::max(0, static_cast<int>(std::ceil(totalW - curW)));
     }
     if (config_.expandLayout == "vertical") {
-        float totalH = itemCount * 40.0f;
-        float curH = PxToDpFloat(std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top)) - kExpandedHeaderDp - kExpandedPadDp;
+        float rowStep = 32.0f + gap;
+        float totalH = itemCount * rowStep;
+        float curH = PxToDpFloat(std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top)) - contentTop - padB;
         return std::max(0, static_cast<int>(std::ceil(totalH - curH)));
     }
     if (config_.expandLayout == "radial" || config_.expandLayout == "honeycomb") {
         return 0;
     }
     int rows = std::max(1, (itemCount + kColumns - 1) / kColumns);
-    float totalGridH = rows * kCellHeightDp + std::max(0, rows - 1) * kCellGapDp;
-    float curH = PxToDpFloat(std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top)) - kExpandedHeaderDp - kExpandedPadDp;
+    float totalGridH = rows * kCellHeightDp + std::max(0, rows - 1) * gap;
+    float curH = PxToDpFloat(std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top)) - contentTop - padB;
     return std::max(0, static_cast<int>(std::ceil(totalGridH - curH)));
 }
 
@@ -897,6 +940,29 @@ void TileWindow::ResolveHoneycombCoords(std::vector<HexCoord>& outItemCoords) co
     }
 }
 
+void TileWindow::EnsureHoneycombCoordsPinned() {
+    if (config_.expandLayout != "honeycomb") return;
+    bool anyUnpinned = false;
+    for (const auto& item : config_.items) {
+        if (!item.hasHexPos) {
+            anyUnpinned = true;
+            break;
+        }
+    }
+    if (!anyUnpinned) return;
+
+    std::vector<HexCoord> resolved;
+    ResolveHoneycombCoords(resolved);
+    for (size_t i = 0; i < config_.items.size() && i < resolved.size(); ++i) {
+        config_.items[i].hasHexPos = true;
+        config_.items[i].hexQ = resolved[i].q;
+        config_.items[i].hexR = resolved[i].r;
+    }
+    if (isInitialized_ && callbacks_.onBoxQuickUpdate) {
+        callbacks_.onBoxQuickUpdate(config_);
+    }
+}
+
 void TileWindow::ComputeHoneycombLayoutBounds(float& outMinX, float& outMaxX, float& outMinY, float& outMaxY) const {
     std::vector<HexCoord> coords;
     ResolveHoneycombCoords(coords);
@@ -907,13 +973,14 @@ void TileWindow::ComputeHoneycombLayoutBounds(float& outMinX, float& outMaxX, fl
         outMinX = outMaxX = outMinY = outMaxY = 0.0f;
         return;
     }
+    float hexSizeDp = kHexRadiusDp + static_cast<float>(config_.itemGap) / kHexSqrt3;
     outMinX = 1e6f;
     outMaxX = -1e6f;
     outMinY = 1e6f;
     outMaxY = -1e6f;
     for (const auto& c : coords) {
-        float x = kHexSizeDp * kHexSqrt3 * (static_cast<float>(c.q) + static_cast<float>(c.r) * 0.5f);
-        float y = kHexSizeDp * 1.5f * static_cast<float>(c.r);
+        float x = hexSizeDp * kHexSqrt3 * (static_cast<float>(c.q) + static_cast<float>(c.r) * 0.5f);
+        float y = hexSizeDp * 1.5f * static_cast<float>(c.r);
         outMinX = std::min(outMinX, x);
         outMaxX = std::max(outMaxX, x);
         outMinY = std::min(outMinY, y);
@@ -922,16 +989,18 @@ void TileWindow::ComputeHoneycombLayoutBounds(float& outMinX, float& outMaxX, fl
 }
 
 D2D1_POINT_2F TileWindow::HexToDp(int q, int r) const {
-    float x = honeycombOriginDp_.x + kHexSizeDp * kHexSqrt3 * (static_cast<float>(q) + static_cast<float>(r) * 0.5f);
-    float y = honeycombOriginDp_.y + kHexSizeDp * 1.5f * static_cast<float>(r);
+    float hexSizeDp = kHexRadiusDp + static_cast<float>(config_.itemGap) / kHexSqrt3;
+    float x = honeycombOriginDp_.x + hexSizeDp * kHexSqrt3 * (static_cast<float>(q) + static_cast<float>(r) * 0.5f);
+    float y = honeycombOriginDp_.y + hexSizeDp * 1.5f * static_cast<float>(r);
     return D2D1::Point2F(x, y);
 }
 
 HexCoord TileWindow::DpToHex(float dpX, float dpY) const {
+    float hexSizeDp = kHexRadiusDp + static_cast<float>(config_.itemGap) / kHexSqrt3;
     float dx = dpX - honeycombOriginDp_.x;
     float dy = dpY - honeycombOriginDp_.y;
-    float qf = ((kHexSqrt3 / 3.0f) * dx - (1.0f / 3.0f) * dy) / kHexSizeDp;
-    float rf = ((2.0f / 3.0f) * dy) / kHexSizeDp;
+    float qf = ((kHexSqrt3 / 3.0f) * dx - (1.0f / 3.0f) * dy) / hexSizeDp;
+    float rf = ((2.0f / 3.0f) * dy) / hexSizeDp;
     float sf = -qf - rf;
 
     int qi = static_cast<int>(std::round(qf));
@@ -1339,13 +1408,20 @@ void TileWindow::RenderExpanded(float w, float h) {
     }
 
     // Header for grid / horizontal / vertical
+    float padT = static_cast<float>(config_.paddingTop);
+    float padL = static_cast<float>(config_.paddingLeft);
+    float padR = static_cast<float>(config_.paddingRight);
+    float hdrOffX = static_cast<float>(config_.headerOffsetX);
+    float hdrCy = padT + 14.0f;
+
+    float dotX = std::clamp(padL + 6.0f + hdrOffX, 8.0f, w - padR - 42.0f);
     ComPtr<ID2D1SolidColorBrush> dotBrush;
     d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &dotBrush);
     if (dotBrush) {
-        d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(18.0f, 20.0f), 4.0f, 4.0f), dotBrush.Get());
+        d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dotX, hdrCy), 4.0f, 4.0f), dotBrush.Get());
     }
 
-    D2D1_RECT_F closeRect{w - 34.0f, 8.0f, w - 10.0f, 32.0f};
+    D2D1_RECT_F closeRect{w - padR - 24.0f, padT + 2.0f, w - padR, padT + 26.0f};
     hitRects_.push_back(HitRect{closeRect, -1, true});
     if (hoveredCloseBtn_) {
         ComPtr<ID2D1SolidColorBrush> closeHover;
@@ -1376,8 +1452,9 @@ void TileWindow::RenderExpanded(float w, float h) {
             ComPtr<ID2D1SolidColorBrush> textBrush;
             d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.textColor, 0.96f), &textBrush);
             if (textBrush) {
+                float textLeft = std::clamp(dotX + 10.0f, 18.0f, closeRect.left - 8.0f);
                 d2dContext_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), hdrFmt.Get(),
-                                       D2D1::RectF(28.0f, 6.0f, w - 40.0f, 34.0f), textBrush.Get());
+                                       D2D1::RectF(textLeft, padT, closeRect.left - 4.0f, padT + 28.0f), textBrush.Get());
             }
         }
     }
@@ -1405,7 +1482,13 @@ void TileWindow::RenderExpanded(float w, float h) {
 }
 
 void TileWindow::RenderExpandedGrid(float w, float h, IDWriteTextFormat* itemFmt, IDWriteFontCollection* /*itemFontCol*/) {
-    D2D1_RECT_F clipRect{kExpandedPadDp, kExpandedHeaderDp, w - kExpandedPadDp, h - kExpandedPadDp};
+    float padL = static_cast<float>(config_.paddingLeft);
+    float padR = static_cast<float>(config_.paddingRight);
+    float padB = static_cast<float>(config_.paddingBottom);
+    float contentTop = static_cast<float>(config_.paddingTop) + 28.0f + static_cast<float>(config_.headerGap);
+    float gap = static_cast<float>(config_.itemGap);
+
+    D2D1_RECT_F clipRect{padL, contentTop, w - padR, h - padB};
     d2dContext_->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     float iconR = static_cast<float>(config_.iconRadius);
@@ -1414,8 +1497,8 @@ void TileWindow::RenderExpandedGrid(float w, float h, IDWriteTextFormat* itemFmt
     for (int i = 0; i < static_cast<int>(config_.items.size()); ++i) {
         int col = i % kColumns;
         int row = i / kColumns;
-        float x = kExpandedPadDp + col * (kCellWidthDp + kCellGapDp);
-        float y = kExpandedHeaderDp + row * (kCellHeightDp + kCellGapDp) - static_cast<float>(scrollOffsetDp_);
+        float x = padL + col * (kCellWidthDp + gap);
+        float y = contentTop + row * (kCellHeightDp + gap) - static_cast<float>(scrollOffsetDp_);
 
         if (y + kCellHeightDp < clipRect.top || y > clipRect.bottom) {
             continue;
@@ -1471,8 +1554,8 @@ void TileWindow::RenderExpandedGrid(float w, float h, IDWriteTextFormat* itemFmt
             col = kColumns;
             row = dragInsertRowHint_;
         }
-        float lineX = kExpandedPadDp + col * (kCellWidthDp + kCellGapDp) - kCellGapDp * 0.5f;
-        float lineY = kExpandedHeaderDp + row * (kCellHeightDp + kCellGapDp) - static_cast<float>(scrollOffsetDp_);
+        float lineX = padL + col * (kCellWidthDp + gap) - gap * 0.5f;
+        float lineY = contentTop + row * (kCellHeightDp + gap) - static_cast<float>(scrollOffsetDp_);
         ComPtr<ID2D1SolidColorBrush> lineBrush;
         d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.98f), &lineBrush);
         if (lineBrush) {
@@ -1486,14 +1569,20 @@ void TileWindow::RenderExpandedGrid(float w, float h, IDWriteTextFormat* itemFmt
 }
 
 void TileWindow::RenderExpandedHorizontal(float w, float h, IDWriteTextFormat* itemFmt) {
-    D2D1_RECT_F clipRect{kExpandedPadDp, kExpandedHeaderDp, w - kExpandedPadDp, h - kExpandedPadDp};
+    float padL = static_cast<float>(config_.paddingLeft);
+    float padR = static_cast<float>(config_.paddingRight);
+    float padB = static_cast<float>(config_.paddingBottom);
+    float contentTop = static_cast<float>(config_.paddingTop) + 28.0f + static_cast<float>(config_.headerGap);
+    float gap = static_cast<float>(config_.itemGap);
+
+    D2D1_RECT_F clipRect{padL, contentTop, w - padR, h - padB};
     d2dContext_->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     float iconR = static_cast<float>(config_.iconRadius);
     int iconPx = DpToPx(40);
     for (int i = 0; i < static_cast<int>(config_.items.size()); ++i) {
-        float x = kExpandedPadDp + i * (kCellWidthDp + kCellGapDp) - static_cast<float>(scrollOffsetDp_);
-        float y = kExpandedHeaderDp;
+        float x = padL + i * (kCellWidthDp + gap) - static_cast<float>(scrollOffsetDp_);
+        float y = contentTop;
         if (x + kCellWidthDp < clipRect.left || x > clipRect.right) continue;
 
         D2D1_RECT_F cellRect{x, y, x + kCellWidthDp, y + kCellHeightDp};
@@ -1531,12 +1620,12 @@ void TileWindow::RenderExpandedHorizontal(float w, float h, IDWriteTextFormat* i
     }
 
     if (isDraggingItem_ && dragInsertIndex_ >= 0 && dragInsertIndex_ <= static_cast<int>(config_.items.size())) {
-        float lineX = kExpandedPadDp + dragInsertIndex_ * (kCellWidthDp + kCellGapDp) - kCellGapDp * 0.5f - static_cast<float>(scrollOffsetDp_);
+        float lineX = padL + dragInsertIndex_ * (kCellWidthDp + gap) - gap * 0.5f - static_cast<float>(scrollOffsetDp_);
         ComPtr<ID2D1SolidColorBrush> lineBrush;
         d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.98f), &lineBrush);
         if (lineBrush) {
-            d2dContext_->DrawLine(D2D1::Point2F(lineX, kExpandedHeaderDp + 4.0f),
-                                  D2D1::Point2F(lineX, kExpandedHeaderDp + kCellHeightDp - 4.0f),
+            d2dContext_->DrawLine(D2D1::Point2F(lineX, contentTop + 4.0f),
+                                  D2D1::Point2F(lineX, contentTop + kCellHeightDp - 4.0f),
                                   lineBrush.Get(), 3.0f);
         }
     }
@@ -1544,18 +1633,24 @@ void TileWindow::RenderExpandedHorizontal(float w, float h, IDWriteTextFormat* i
 }
 
 void TileWindow::RenderExpandedVertical(float w, float h, IDWriteTextFormat* itemFmt) {
-    D2D1_RECT_F clipRect{kExpandedPadDp, kExpandedHeaderDp, w - kExpandedPadDp, h - kExpandedPadDp};
+    float padL = static_cast<float>(config_.paddingLeft);
+    float padR = static_cast<float>(config_.paddingRight);
+    float padB = static_cast<float>(config_.paddingBottom);
+    float contentTop = static_cast<float>(config_.paddingTop) + 28.0f + static_cast<float>(config_.headerGap);
+    float gap = static_cast<float>(config_.itemGap);
+
+    D2D1_RECT_F clipRect{padL, contentTop, w - padR, h - padB};
     d2dContext_->PushAxisAlignedClip(clipRect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
     float iconR = std::min(static_cast<float>(config_.iconRadius), 7.0f);
     int iconPx = DpToPx(26);
-    constexpr float kRowH = 40.0f;
+    float kRowH = 32.0f + gap;
 
     for (int i = 0; i < static_cast<int>(config_.items.size()); ++i) {
-        float y = kExpandedHeaderDp + i * kRowH - static_cast<float>(scrollOffsetDp_);
+        float y = contentTop + i * kRowH - static_cast<float>(scrollOffsetDp_);
         if (y + kRowH < clipRect.top || y > clipRect.bottom) continue;
 
-        D2D1_RECT_F rowRect{kExpandedPadDp, y + 2.0f, w - kExpandedPadDp, y + kRowH - 2.0f};
+        D2D1_RECT_F rowRect{padL, y + 2.0f, w - padR, y + kRowH - 2.0f};
         hitRects_.push_back(HitRect{rowRect, i, false});
 
         if (isDraggingItem_ && pressedItemIdx_ == i) {
@@ -1593,12 +1688,12 @@ void TileWindow::RenderExpandedVertical(float w, float h, IDWriteTextFormat* ite
     }
 
     if (isDraggingItem_ && dragInsertIndex_ >= 0 && dragInsertIndex_ <= static_cast<int>(config_.items.size())) {
-        float lineY = kExpandedHeaderDp + dragInsertIndex_ * kRowH - static_cast<float>(scrollOffsetDp_);
+        float lineY = contentTop + dragInsertIndex_ * kRowH - static_cast<float>(scrollOffsetDp_);
         ComPtr<ID2D1SolidColorBrush> lineBrush;
         d2dContext_->CreateSolidColorBrush(D2D1::ColorF(0.22f, 0.74f, 0.97f, 0.98f), &lineBrush);
         if (lineBrush) {
-            d2dContext_->DrawLine(D2D1::Point2F(kExpandedPadDp + 4.0f, lineY),
-                                  D2D1::Point2F(w - kExpandedPadDp - 4.0f, lineY),
+            d2dContext_->DrawLine(D2D1::Point2F(padL + 4.0f, lineY),
+                                  D2D1::Point2F(w - padR - 4.0f, lineY),
                                   lineBrush.Get(), 3.0f);
         }
     }
@@ -1774,7 +1869,7 @@ void TileWindow::RenderExpandedRadial(float w, float h, IDWriteTextFormat* itemF
     }
 }
 
-void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat* itemFmt) {
+void TileWindow::RenderExpandedHoneycomb(float w, float h, IDWriteTextFormat* itemFmt) {
     auto dwrite = GraphicsContext::Instance().GetDWriteFactory();
     std::wstring fontName = PathUtils::Utf8ToWide(config_.fontFamily);
     ComPtr<IDWriteFontCollection1> customFontCol;
@@ -1785,17 +1880,29 @@ void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat
         }
     }
 
-    // Floating header pill
-    D2D1_RECT_F hdrRect{12.0f, 6.0f, w - 12.0f, 36.0f};
-    ComPtr<ID2D1SolidColorBrush> hdrBg, hdrBorder, dotBrush;
-    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.bgColor, 0.82f), &hdrBg);
-    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.borderColor, 0.20f), &hdrBorder);
-    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &dotBrush);
-    if (hdrBg) d2dContext_->FillRoundedRectangle(D2D1::RoundedRect(hdrRect, 15.0f, 15.0f), hdrBg.Get());
-    if (hdrBorder) d2dContext_->DrawRoundedRectangle(D2D1::RoundedRect(hdrRect, 15.0f, 15.0f), hdrBorder.Get(), 1.0f);
-    if (dotBrush) d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(26.0f, 21.0f), 4.0f, 4.0f), dotBrush.Get());
+    float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
+    ComputeHoneycombLayoutBounds(minX, maxX, minY, maxY);
+    float hexBoundsTop = honeycombOriginDp_.y + minY - kHexRadiusDp;
+    float hdrGap = static_cast<float>(config_.headerGap);
+    float hdrOffX = static_cast<float>(config_.headerOffsetX);
+    float hdrH = 28.0f;
 
-    D2D1_RECT_F closeRect{w - 40.0f, 9.0f, w - 16.0f, 33.0f};
+    // Compact floating header capsule pill positioned tightly above hexBounds.top
+    std::wstring title = PathUtils::Utf8ToWide(config_.name);
+    float pillW = std::clamp(88.0f + static_cast<float>(title.size()) * 13.0f, 148.0f, std::max(148.0f, w - 24.0f));
+    float clusterCenterX = honeycombOriginDp_.x + (minX + maxX) * 0.5f;
+    float pillX = std::clamp(clusterCenterX - pillW * 0.5f + hdrOffX, 4.0f, std::max(4.0f, w - pillW - 4.0f));
+    float pillTop = std::clamp(hexBoundsTop - hdrGap - hdrH, 4.0f, std::max(4.0f, h - hdrH - 4.0f));
+    D2D1_RECT_F hdrRect{pillX, pillTop, pillX + pillW, pillTop + hdrH};
+    ComPtr<ID2D1SolidColorBrush> hdrBg, hdrBorder, dotBrush;
+    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.bgColor, 0.84f), &hdrBg);
+    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.borderColor, 0.22f), &hdrBorder);
+    d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.accentColor, 1.0f), &dotBrush);
+    if (hdrBg) d2dContext_->FillRoundedRectangle(D2D1::RoundedRect(hdrRect, 14.0f, 14.0f), hdrBg.Get());
+    if (hdrBorder) d2dContext_->DrawRoundedRectangle(D2D1::RoundedRect(hdrRect, 14.0f, 14.0f), hdrBorder.Get(), 1.0f);
+    if (dotBrush) d2dContext_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(hdrRect.left + 14.0f, pillTop + hdrH * 0.5f), 3.5f, 3.5f), dotBrush.Get());
+
+    D2D1_RECT_F closeRect{hdrRect.right - 28.0f, pillTop + 2.0f, hdrRect.right - 4.0f, pillTop + hdrH - 2.0f};
     hitRects_.push_back(HitRect{closeRect, -1, true});
     if (hoveredCloseBtn_) {
         ComPtr<ID2D1SolidColorBrush> closeHover;
@@ -1812,7 +1919,6 @@ void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat
     }
 
     if (dwrite) {
-        std::wstring title = PathUtils::Utf8ToWide(config_.name);
         ComPtr<IDWriteTextFormat> hdrFmt;
         dwrite->CreateTextFormat(fontName.c_str(), customFontCol.Get(),
                                  static_cast<DWRITE_FONT_WEIGHT>(config_.fontWeight),
@@ -1827,7 +1933,7 @@ void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat
             d2dContext_->CreateSolidColorBrush(ParseHexColor(config_.textColor, 0.96f), &textBrush);
             if (textBrush) {
                 d2dContext_->DrawTextW(title.c_str(), static_cast<UINT32>(title.size()), hdrFmt.Get(),
-                                       D2D1::RectF(36.0f, 6.0f, w - 44.0f, 36.0f), textBrush.Get());
+                                       D2D1::RectF(hdrRect.left + 24.0f, pillTop, hdrRect.right - 32.0f, pillTop + hdrH), textBrush.Get());
             }
         }
     }
@@ -1836,11 +1942,15 @@ void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat
     ResolveHoneycombCoords(itemCoords);
     int n = static_cast<int>(config_.items.size());
 
-    // Drag ghost candidate slots (2 rings around all occupied cells)
+    // Drag ghost candidate slots (2 rings around all occupied cells + internal holes, including upward negative r/q)
     if (isDraggingItem_) {
         std::vector<HexCoord> candidates = GetHoneycombDragCandidates(pressedItemIdx_, pressedDecoHexIdx_);
         for (const auto& cand : candidates) {
             D2D1_POINT_2F pt = HexToDp(cand.q, cand.r);
+            if (pt.x < kHexRadiusDp || pt.x > w - kHexRadiusDp ||
+                pt.y < kHexRadiusDp || pt.y > h - kHexRadiusDp) {
+                continue;
+            }
             bool isTarget = hasDragTargetHex_ && cand.q == dragTargetHexQ_ && cand.r == dragTargetHexR_;
             ComPtr<ID2D1PathGeometry> ghostGeo = CreateHexagonGeometry(pt.x, pt.y, kHexRadiusDp - 2.0f);
             if (ghostGeo) {
@@ -1941,6 +2051,9 @@ void TileWindow::RenderExpandedHoneycomb(float w, float /*h*/, IDWriteTextFormat
 
 void TileWindow::Expand(bool activateForeground) {
     if (expanded_) return;
+    if (config_.expandLayout == "honeycomb") {
+        EnsureHoneycombCoordsPinned();
+    }
     if (hwnd_ != nullptr) {
         ::GetWindowRect(hwnd_, &collapsedRectPx_);
         ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
@@ -2140,11 +2253,14 @@ int TileWindow::ComputeInsertIndex(POINT pt) const {
 
     float dpX = PxToDpFloat(pt.x);
     float dpY = PxToDpFloat(pt.y);
+    float padL = static_cast<float>(config_.paddingLeft);
+    float contentTop = static_cast<float>(config_.paddingTop) + 28.0f + static_cast<float>(config_.headerGap);
+    float gap = static_cast<float>(config_.itemGap);
 
     if (config_.expandLayout == "horizontal") {
         int idx = 0;
         for (int i = 0; i < n; ++i) {
-            float centerX = kExpandedPadDp + i * (kCellWidthDp + kCellGapDp) + kCellWidthDp * 0.5f - static_cast<float>(scrollOffsetDp_);
+            float centerX = padL + i * (kCellWidthDp + gap) + kCellWidthDp * 0.5f - static_cast<float>(scrollOffsetDp_);
             if (dpX > centerX) {
                 idx = i + 1;
             } else {
@@ -2155,10 +2271,10 @@ int TileWindow::ComputeInsertIndex(POINT pt) const {
     }
 
     if (config_.expandLayout == "vertical") {
-        constexpr float kRowH = 40.0f;
+        float kRowH = 32.0f + gap;
         int idx = 0;
         for (int i = 0; i < n; ++i) {
-            float centerY = kExpandedHeaderDp + i * kRowH + kRowH * 0.5f - static_cast<float>(scrollOffsetDp_);
+            float centerY = contentTop + i * kRowH + kRowH * 0.5f - static_cast<float>(scrollOffsetDp_);
             if (dpY > centerY) {
                 idx = i + 1;
             } else {
@@ -2219,7 +2335,7 @@ int TileWindow::ComputeInsertIndex(POINT pt) const {
     int bestRow = 0;
     float bestRowDist = 1e9f;
     for (int r = 0; r < numRows; ++r) {
-        float rowCenterY = kExpandedHeaderDp + r * (kCellHeightDp + kCellGapDp) + kCellHeightDp * 0.5f;
+        float rowCenterY = contentTop + r * (kCellHeightDp + gap) + kCellHeightDp * 0.5f;
         float d = std::abs(scrollY - rowCenterY);
         if (d < bestRowDist) {
             bestRowDist = d;
@@ -2231,7 +2347,7 @@ int TileWindow::ComputeInsertIndex(POINT pt) const {
     int idx = rowStart;
     for (int i = rowStart; i < rowEnd; ++i) {
         int col = i % kColumns;
-        float centerX = kExpandedPadDp + col * (kCellWidthDp + kCellGapDp) + kCellWidthDp * 0.5f;
+        float centerX = padL + col * (kCellWidthDp + gap) + kCellWidthDp * 0.5f;
         if (dpX > centerX) {
             idx = i + 1;
         } else {
@@ -2273,6 +2389,9 @@ void TileWindow::OnFilesDropped(const std::vector<std::wstring>& paths, bool tru
     }
 
     if (!added.empty()) {
+        if (config_.expandLayout == "honeycomb") {
+            EnsureHoneycombCoordsPinned();
+        }
         if (callbacks_.onAddItems) {
             callbacks_.onAddItems(config_.id, added);
         }
@@ -2799,8 +2918,10 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                                 float scrollY = dpY + static_cast<float>(scrollOffsetDp_);
                                 int bestRow = 0;
                                 float bestRowDist = 1e9f;
+                                float contentTop = static_cast<float>(config_.paddingTop) + 28.0f + static_cast<float>(config_.headerGap);
+                                float gap = static_cast<float>(config_.itemGap);
                                 for (int r = 0; r < numRows; ++r) {
-                                    float rcY = kExpandedHeaderDp + r * (kCellHeightDp + kCellGapDp) + kCellHeightDp * 0.5f;
+                                    float rcY = contentTop + r * (kCellHeightDp + gap) + kCellHeightDp * 0.5f;
                                     float d = std::abs(scrollY - rcY);
                                     if (d < bestRowDist) {
                                         bestRowDist = d;

@@ -571,6 +571,13 @@ void ConfigManager::ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle) {
             box.itemCustomFontFile = sourceStyle.itemCustomFontFile;
             box.itemFontSize = sourceStyle.itemFontSize;
             box.itemFontWeight = sourceStyle.itemFontWeight;
+            box.paddingTop = sourceStyle.paddingTop;
+            box.paddingRight = sourceStyle.paddingRight;
+            box.paddingBottom = sourceStyle.paddingBottom;
+            box.paddingLeft = sourceStyle.paddingLeft;
+            box.headerGap = sourceStyle.headerGap;
+            box.headerOffsetX = sourceStyle.headerOffsetX;
+            box.itemGap = sourceStyle.itemGap;
         }
         dirty_ = true;
     }
