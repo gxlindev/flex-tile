@@ -10,6 +10,8 @@
 #include <shellapi.h>
 #include <wtsapi32.h>
 
+#include <algorithm>
+
 namespace flextile {
 
 namespace {
@@ -20,6 +22,8 @@ enum TrayMenuCmd : UINT {
     kCmdToggleTiles = 1001,
     kCmdToggleHotkey = 1002,
     kCmdOpenSettings = 1005,
+    kCmdResetAllPositions = 1006,
+    kCmdSaveLayout = 1007,
     kCmdOpenDataDir = 1003,
     kCmdExit = 1004
 };
@@ -219,8 +223,10 @@ void DesktopManager::ShowTrayContextMenu() {
 
     AppConfig cfg = configManager_.GetConfigCopy();
     ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenSettings, L"管理磁贴设置...");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdSaveLayout, L"保存当前布局");
     ::AppendMenuW(menu.get(), MF_STRING, kCmdToggleTiles,
                   tilesVisible_ ? L"隐藏所有磁贴" : L"显示所有磁贴");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdResetAllPositions, L"重置所有盒子到屏幕中央");
     ::AppendMenuW(menu.get(),
                   MF_STRING | (cfg.global.enableGlobalHotkey ? MF_CHECKED : MF_UNCHECKED),
                   kCmdToggleHotkey,
@@ -319,6 +325,15 @@ std::unique_ptr<TileWindow> DesktopManager::CreateSingleTileWindow(const TileBox
     cbs.onRemoveBox = [this](const std::string& boxId) {
         RemoveBoxFromMenu(boxId);
     };
+    cbs.onBoxQuickUpdate = [this](const TileBoxConfig& updatedBox) {
+        configManager_.UpdateBoxConfig(updatedBox);
+        if (settingsDialog_ && settingsDialog_->IsOpen()) {
+            settingsDialog_->SelectBox(updatedBox.id);
+        }
+    };
+    cbs.onSaveLayoutNow = [this]() {
+        SaveCurrentLayoutNow();
+    };
     cbs.getOtherTileRects = [this](const std::string& excludeBoxId) {
         std::vector<RECT> rects;
         for (const auto& t : tiles_) {
@@ -406,6 +421,18 @@ void DesktopManager::OpenSettingsDialog(const std::string& selectBoxId) {
             }
         }
     };
+    cbs.onBeforeExport = [this]() {
+        SyncLiveTileStatesToConfig(false);
+    };
+    cbs.onSaveLayoutNow = [this]() {
+        SaveCurrentLayoutNow();
+    };
+    cbs.onConfigReloaded = [this]() {
+        CreateTileWindows();
+        tilesVisible_ = true;
+        UpdateGlobalHotkey();
+        Logger::Info(L"Reloaded all tile windows from imported/restored config");
+    };
     cbs.onClosed = [this]() {
         // Postpone reset safely; window is already destroyed in WM_DESTROY
         Logger::Info(L"SettingsDialog closed callback invoked");
@@ -413,6 +440,29 @@ void DesktopManager::OpenSettingsDialog(const std::string& selectBoxId) {
 
     settingsDialog_ = std::make_unique<SettingsDialog>(configManager_, std::move(cbs));
     settingsDialog_->Create(hInstance_, selectBoxId);
+}
+
+void DesktopManager::SyncLiveTileStatesToConfig(bool saveAndSnapshot) {
+    std::vector<TileBoxConfig> liveBoxes;
+    liveBoxes.reserve(tiles_.size());
+    for (const auto& t : tiles_) {
+        if (t) {
+            TileBoxConfig live;
+            t->CaptureLiveState(live);
+            liveBoxes.push_back(std::move(live));
+        }
+    }
+    if (!liveBoxes.empty()) {
+        configManager_.SyncLiveBoxesAndSave(liveBoxes, saveAndSnapshot);
+    } else if (saveAndSnapshot) {
+        configManager_.SaveNow();
+    }
+}
+
+void DesktopManager::SaveCurrentLayoutNow() {
+    SyncLiveTileStatesToConfig(true);
+    Logger::Info(L"Saved current layout and positions manually");
+    ShowTrayBalloon(L"flex-tile", L"当前布局与位置已保存", NIIF_INFO);
 }
 
 void DesktopManager::CreateNewBoxFromMenu() {
@@ -542,9 +592,53 @@ LRESULT DesktopManager::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     OpenSettingsDialog();
                     return 0;
 
+                case kCmdSaveLayout:
+                    SaveCurrentLayoutNow();
+                    return 0;
+
                 case kCmdToggleTiles:
                     ToggleAllTilesVisibility();
                     return 0;
+
+                case kCmdResetAllPositions: {
+                    const MonitorInfo* mon = MonitorManager::Instance().GetPrimaryMonitor();
+                    if (mon) {
+                        const RECT& work = mon->workRectPx;
+                        int workW_dp = ::MulDiv(work.right - work.left, 96, static_cast<int>(mon->dpi));
+                        int workH_dp = ::MulDiv(work.bottom - work.top, 96, static_cast<int>(mon->dpi));
+                        AppConfig cfg = configManager_.GetConfigCopy();
+                        constexpr int kGapDp = 12;
+                        int totalH = 0;
+                        for (size_t i = 0; i < cfg.boxes.size(); ++i) {
+                            totalH += std::clamp(cfg.boxes[i].height, 32, 450);
+                            if (i + 1 < cfg.boxes.size()) totalH += kGapDp;
+                        }
+                        int curY = std::max(12, (workH_dp - totalH) / 2);
+                        for (auto& box : cfg.boxes) {
+                            int bw = std::clamp(box.width, 60, 600);
+                            int bh = std::clamp(box.height, 32, 450);
+                            int bx = std::max(12, (workW_dp - bw) / 2);
+                            box.monitorId = mon->monitorDeviceId;
+                            box.x = bx;
+                            box.y = curY;
+                            curY += bh + kGapDp;
+                            configManager_.UpdateBoxPlacement(box.id, box.monitorId, box.x, box.y);
+                            for (auto& tile : tiles_) {
+                                if (tile && tile->GetId() == box.id) {
+                                    tile->UpdateBoxConfig(box);
+                                    tile->Show(true);
+                                    break;
+                                }
+                            }
+                        }
+                        tilesVisible_ = true;
+                        if (settingsDialog_ && settingsDialog_->IsOpen() && !cfg.boxes.empty()) {
+                            settingsDialog_->SelectBox(cfg.boxes.front().id);
+                        }
+                        Logger::Info(L"Reset all tile boxes to primary monitor center");
+                    }
+                    return 0;
+                }
 
                 case kCmdToggleHotkey: {
                     AppConfig cfg = configManager_.GetConfigCopy();

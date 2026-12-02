@@ -6,8 +6,15 @@
 
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace flextile {
+
+struct HistorySnapshotInfo {
+    std::wstring filename;
+    std::wstring fullPath;
+    std::wstring displayLabel;
+};
 
 enum class ConfigLoadStatus {
     LoadedExisting,
@@ -51,11 +58,19 @@ public:
     void OnDebounceTimer();
     bool FlushPendingSave();
     bool SaveNow();
+    bool SyncLiveBoxesAndSave(const std::vector<TileBoxConfig>& liveBoxes, bool createSnapshot);
+
+    bool ExportConfigToFile(const std::wstring& destPath, std::wstring& outError) const;
+    bool ImportConfigFromFile(const std::wstring& srcPath, std::wstring& outError);
+    std::vector<HistorySnapshotInfo> ListHistorySnapshots() const;
 
 private:
     bool ProbeWriteAccess(const std::wstring& dir);
-    bool ReadFileUtf8(const std::wstring& path, std::string& outContent);
-    bool ValidateJsonFile(const std::wstring& path, AppConfig& outConfig, std::string& outError);
+    bool ReadFileUtf8(const std::wstring& path, std::string& outContent) const;
+    bool ValidateJsonFile(const std::wstring& path, AppConfig& outConfig, std::string& outError) const;
+    void SaveHistorySnapshotLocked(const wchar_t* prefix = L"config");
+    void PruneOldSnapshotsLocked(const std::wstring& historyDir);
+    bool TryMigrateLegacyConfigLocked(const std::wstring& destConfigPath);
     bool WriteConfigAtomicLocked(const AppConfig& cfg);
 
     mutable std::mutex mutex_;

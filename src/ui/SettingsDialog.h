@@ -20,6 +20,9 @@ struct SettingsCallbacks {
     std::function<void(const TileBoxConfig& newBox)> onBoxCreated;
     std::function<void(const std::string& boxId)> onBoxRemoved;
     std::function<void(const TileBoxConfig& styleSource)> onApplyStyleToAll;
+    std::function<void()> onBeforeExport;
+    std::function<void()> onSaveLayoutNow;
+    std::function<void()> onConfigReloaded;
     std::function<void()> onClosed;
 };
 
@@ -80,12 +83,33 @@ private:
         kW_MatGlass = 38,
         kW_MatGhost = 39,
         kW_MatSolid = 40,
+        kW_ExpGrid = 41,
+        kW_ExpHoriz = 42,
+        kW_ExpVert = 43,
+        kW_ExpRadial = 44,
+        kW_ExportConfig = 45,
+        kW_ImportConfig = 46,
+        kW_RestoreHistory = 47,
+        kW_DirAuto = 48,
+        kW_DirLeft = 49,
+        kW_DirRight = 148,
+        kW_DirUp = 149,
+        kW_DirDown = 150,
+        kW_AlignStart = 151,
+        kW_AlignEnd = 152,
+        kW_AlignAuto = 153,
+        kW_ExpHoneycomb = 154,
+        kW_CenterBox = 155,
+        kW_SaveLayout = 156,
+        kW_SaveLayoutBackup = 157,
 
         kW_ImportFont = 50,
         kW_FontDropdown = 51,
         kW_SldFontSize = 52,
         kW_Weight400 = 53,
         kW_Weight700 = 54,
+        kW_FontTargetBox = 55,
+        kW_FontTargetItem = 56,
 
         kW_ColorTargetBg = 60,
         kW_ColorTargetText = 61,
@@ -129,6 +153,7 @@ private:
     void InitD2D();
     void ReleaseD2D();
     void CreateEditControls();
+    void RecalculateLayout(float clientW, float clientH);
     void LayoutEditControls();
     void RebuildWidgets();
     void Render();
@@ -137,8 +162,15 @@ private:
     void UpdateSliderValue(int widgetId, int newVal);
     void OnWidgetClicked(const Widget& w);
     void ShowFontMenu(const D2D1_RECT_F& anchorDp);
+    void ShowHistoryMenu(const D2D1_RECT_F& anchorDp);
 
     int HitTestWidget(float dpX, float dpY) const;
+    int HitTestPanelHeader(float dpX, float dpY) const;
+    bool IsPanelCollapsed(int panelId) const;
+    float GetPanelExpandedHeightDp(int panelId, const AppConfig& cfg, float colW) const;
+    void UpdateDragTarget(float dpX, float dpY);
+    void CommitPanelDrag(int panelId, int targetCol, int targetIndex);
+    void TogglePanelCollapse(int panelId);
     float PxToDp(int px) const;
     int DpToPx(float dp) const;
 
@@ -170,9 +202,27 @@ private:
     bool updatingControls_ = false;
     std::string selectedBoxId_;
     int colorTargetIndex_ = 0; // 0: bgColor, 1: textColor, 2: accentColor, 3: borderColor
+    int fontTargetIndex_ = 0;  // 0: box title font, 1: item app font
 
     int hoveredWidgetId_ = kW_None;
     int draggingSliderId_ = kW_None;
+    int pendingPanelId_ = 0;
+    bool draggingPanel_ = false;
+    float panelDragStartX_ = 0.0f;
+    float panelDragStartY_ = 0.0f;
+    float dragCurX_ = 0.0f;
+    float dragCurY_ = 0.0f;
+    int dragTargetCol_ = 0;
+    int dragTargetIndex_ = 0;
+    float scrollY_dp_ = 0.0f;
+    float maxScrollY_dp_ = 0.0f;
+    float clientW_dp_ = 960.0f;
+    float clientH_dp_ = 760.0f;
+    D2D1_RECT_F card1_{};
+    D2D1_RECT_F card2_{};
+    D2D1_RECT_F card3_{};
+    D2D1_RECT_F card4_{};
+    D2D1_RECT_F card5_{};
     float chipsBottomY_ = 436.0f;
     std::vector<Widget> widgets_;
 };

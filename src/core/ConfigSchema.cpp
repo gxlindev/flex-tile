@@ -140,101 +140,214 @@ AppConfig ConfigSchema::CreateDefault() {
 }
 
 bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::string& outError) {
-    if (!j.is_object()) {
-        outError = "Root JSON must be an object";
-        return false;
-    }
-
-    int version = j.value("schemaVersion", 0);
-    if (version != kCurrentSchemaVersion) {
-        outError = "Unsupported or missing schemaVersion";
-        return false;
-    }
-
-    AppConfig cfg;
-    cfg.schemaVersion = version;
-
-    if (j.contains("global")) {
-        const auto& g = j["global"];
-        if (!g.is_object()) {
-            outError = "'global' must be an object";
+    try {
+        if (!j.is_object()) {
+            outError = "Root JSON must be an object";
             return false;
         }
-        cfg.global.enableGlobalHotkey = g.value("enableGlobalHotkey", true);
-        cfg.global.hotkey = g.value("hotkey", "Ctrl+Alt+T");
-        cfg.global.triggerMode = g.value("triggerMode", "click");
-        cfg.global.animDurationMs = std::clamp(g.value("animDurationMs", 260), 0, 2000);
-        cfg.global.animEasing = g.value("animEasing", "easeOut");
-        cfg.global.hoverDelayMs = std::clamp(g.value("hoverDelayMs", 220), 0, 2000);
-        cfg.global.lockPosition = g.value("lockPosition", false);
-    }
 
-    if (j.contains("boxes")) {
-        const auto& boxes = j["boxes"];
-        if (!boxes.is_array()) {
-            outError = "'boxes' must be an array";
-            return false;
+        auto getStr = [](const nlohmann::json& obj, const char* key, const std::string& def) -> std::string {
+            if (obj.contains(key) && obj[key].is_string()) {
+                return obj[key].get<std::string>();
+            }
+            return def;
+        };
+        auto getBool = [](const nlohmann::json& obj, const char* key, bool def) -> bool {
+            if (obj.contains(key) && obj[key].is_boolean()) {
+                return obj[key].get<bool>();
+            }
+            return def;
+        };
+        auto getInt = [](const nlohmann::json& obj, const char* key, int def) -> int {
+            if (obj.contains(key) && obj[key].is_number()) {
+                return obj[key].get<int>();
+            }
+            return def;
+        };
+        auto getDouble = [](const nlohmann::json& obj, const char* key, double def) -> double {
+            if (obj.contains(key) && obj[key].is_number()) {
+                return obj[key].get<double>();
+            }
+            return def;
+        };
+
+        int version = getInt(j, "schemaVersion", kCurrentSchemaVersion);
+        if (version <= 0) {
+            version = kCurrentSchemaVersion;
         }
-        for (const auto& b : boxes.items_array()) {
-            if (!b.is_object()) {
-                outError = "Each box entry must be an object";
-                return false;
-            }
-            TileBoxConfig box;
-            box.id = b.value("id", "");
-            if (box.id.empty()) {
-                outError = "Box 'id' cannot be empty";
-                return false;
-            }
-            box.name = b.value("name", "Untitled");
-            box.shape = b.value("shape", "line");
-            box.material = b.value("material", "glass");
-            box.monitorId = b.value("monitorId", "DISPLAY1");
-            box.x = b.value("x", 60);
-            box.y = b.value("y", 100);
-            int defW = 230, defH = 42;
-            GetDefaultSizeForShape(box.shape, defW, defH);
-            box.width = std::clamp(b.value("width", defW), 60, 600);
-            box.height = std::clamp(b.value("height", defH), 32, 450);
-            box.bgColor = b.value("bgColor", "#1C2028");
-            box.bgAlpha = std::clamp(b.value("bgAlpha", 0.78), 0.05, 1.0);
-            box.textColor = b.value("textColor", "#F8FAFC");
-            box.accentColor = b.value("accentColor", "#60A5FA");
-            box.borderColor = b.value("borderColor", "#FFFFFF");
-            box.borderWidth = std::clamp(b.value("borderWidth", 1.0), 0.0, 4.0);
-            box.gridBorderAlpha = std::clamp(b.value("gridBorderAlpha", 0.08), 0.0, 1.0);
-            box.borderRadius = std::clamp(b.value("borderRadius", (box.shape == "line" ? 99 : 18)), 0, 99);
-            box.iconRadius = std::clamp(b.value("iconRadius", 10), 0, 24);
-            box.dotSize = std::clamp(b.value("dotSize", 8), 4, 20);
-            box.fontFamily = b.value("fontFamily", "Segoe UI");
-            box.customFontFile = b.value("customFontFile", "");
-            box.fontSize = std::clamp(b.value("fontSize", 13), 8, 32);
-            box.fontWeight = std::clamp(b.value("fontWeight", 600), 100, 900);
 
-            if (b.contains("items") && b["items"].is_array()) {
-                for (const auto& it : b["items"].items_array()) {
-                    if (!it.is_object()) continue;
-                    TileItemConfig item;
-                    item.id = it.value("id", "");
-                    item.title = it.value("title", "");
-                    item.targetPath = it.value("targetPath", "");
-                    item.args = it.value("args", "");
-                    item.workingDir = it.value("workingDir", "");
-                    box.items.push_back(std::move(item));
+        AppConfig cfg;
+        cfg.schemaVersion = kCurrentSchemaVersion;
+        cfg.buildTag = getStr(j, "buildTag", "");
+
+        if (j.contains("global") && j["global"].is_object()) {
+            try {
+                const auto& g = j["global"];
+                cfg.global.enableGlobalHotkey = getBool(g, "enableGlobalHotkey", true);
+                cfg.global.hotkey = getStr(g, "hotkey", "Ctrl+Alt+T");
+                cfg.global.triggerMode = getStr(g, "triggerMode", "click");
+                cfg.global.animDurationMs = std::clamp(getInt(g, "animDurationMs", 260), 0, 2000);
+                cfg.global.animEasing = getStr(g, "animEasing", "easeOut");
+                cfg.global.hoverDelayMs = std::clamp(getInt(g, "hoverDelayMs", 220), 0, 2000);
+                cfg.global.lockPosition = getBool(g, "lockPosition", false);
+
+                std::vector<int> leftOrd;
+                std::vector<int> rightOrd;
+                bool seen[6]{};
+                if (g.contains("panelLeftOrder") && g["panelLeftOrder"].is_array()) {
+                    for (const auto& v : g["panelLeftOrder"].items_array()) {
+                        if (v.is_number_integer()) {
+                            int id = v.get<int>();
+                            if (id >= 1 && id <= 5 && !seen[id]) {
+                                seen[id] = true;
+                                leftOrd.push_back(id);
+                            }
+                        }
+                    }
+                }
+                if (g.contains("panelRightOrder") && g["panelRightOrder"].is_array()) {
+                    for (const auto& v : g["panelRightOrder"].items_array()) {
+                        if (v.is_number_integer()) {
+                            int id = v.get<int>();
+                            if (id >= 1 && id <= 5 && !seen[id]) {
+                                seen[id] = true;
+                                rightOrd.push_back(id);
+                            }
+                        }
+                    }
+                }
+                if (leftOrd.size() + rightOrd.size() == 5) {
+                    cfg.global.panelLeftOrder = std::move(leftOrd);
+                    cfg.global.panelRightOrder = std::move(rightOrd);
+                }
+
+                if (g.contains("panelCollapsedIds") && g["panelCollapsedIds"].is_array()) {
+                    for (const auto& v : g["panelCollapsedIds"].items_array()) {
+                        if (v.is_number_integer()) {
+                            int id = v.get<int>();
+                            if (id >= 1 && id <= 5 &&
+                                std::find(cfg.global.panelCollapsedIds.begin(), cfg.global.panelCollapsedIds.end(), id) == cfg.global.panelCollapsedIds.end()) {
+                                cfg.global.panelCollapsedIds.push_back(id);
+                            }
+                        }
+                    }
+                }
+            } catch (const std::exception&) {
+                // Keep default global config on malformed global object
+            }
+        }
+
+        if (j.contains("boxes") && j["boxes"].is_array()) {
+            const auto& boxes = j["boxes"];
+            for (const auto& b : boxes.items_array()) {
+                if (!b.is_object()) {
+                    continue;
+                }
+                try {
+                    TileBoxConfig box;
+                    box.id = getStr(b, "id", "");
+                    if (box.id.empty()) {
+                        box.id = "box_" + std::to_string(cfg.boxes.size() + 1);
+                    }
+                    box.name = getStr(b, "name", "Untitled");
+                    box.shape = getStr(b, "shape", "line");
+                    box.expandLayout = getStr(b, "expandLayout", "grid");
+                    box.expandDirection = getStr(b, "expandDirection", "auto");
+                    box.contentAlign = getStr(b, "contentAlign", "start");
+                    if (box.contentAlign != "start" && box.contentAlign != "end" && box.contentAlign != "auto") {
+                        box.contentAlign = "start";
+                    }
+                    box.material = getStr(b, "material", "glass");
+                    box.monitorId = getStr(b, "monitorId", "DISPLAY1");
+                    box.x = getInt(b, "x", 60);
+                    box.y = getInt(b, "y", 100);
+                    int defW = 230, defH = 42;
+                    GetDefaultSizeForShape(box.shape, defW, defH);
+                    box.width = std::clamp(getInt(b, "width", defW), 60, 600);
+                    box.height = std::clamp(getInt(b, "height", defH), 32, 450);
+                    box.bgColor = getStr(b, "bgColor", "#1C2028");
+                    box.bgAlpha = std::clamp(getDouble(b, "bgAlpha", 0.78), 0.05, 1.0);
+                    box.textColor = getStr(b, "textColor", "#F8FAFC");
+                    box.accentColor = getStr(b, "accentColor", "#60A5FA");
+                    box.borderColor = getStr(b, "borderColor", "#FFFFFF");
+                    box.borderWidth = std::clamp(getDouble(b, "borderWidth", 1.0), 0.0, 4.0);
+                    box.gridBorderAlpha = std::clamp(getDouble(b, "gridBorderAlpha", 0.08), 0.0, 1.0);
+                    box.borderRadius = std::clamp(getInt(b, "borderRadius", (box.shape == "line" ? 99 : 18)), 0, 99);
+                    box.iconRadius = std::clamp(getInt(b, "iconRadius", 10), 0, 24);
+                    box.dotSize = std::clamp(getInt(b, "dotSize", 8), 4, 20);
+                    box.fontFamily = getStr(b, "fontFamily", "Segoe UI");
+                    box.customFontFile = getStr(b, "customFontFile", "");
+                    box.fontSize = std::clamp(getInt(b, "fontSize", 13), 8, 32);
+                    box.fontWeight = std::clamp(getInt(b, "fontWeight", 700), 100, 900);
+                    box.itemFontFamily = getStr(b, "itemFontFamily", "Segoe UI");
+                    box.itemCustomFontFile = getStr(b, "itemCustomFontFile", "");
+                    box.itemFontSize = std::clamp(getInt(b, "itemFontSize", 12), 9, 20);
+                    box.itemFontWeight = std::clamp(getInt(b, "itemFontWeight", 400), 100, 900);
+
+                    if (b.contains("items") && b["items"].is_array()) {
+                        for (const auto& it : b["items"].items_array()) {
+                            if (!it.is_object()) continue;
+                            try {
+                                TileItemConfig item;
+                                item.id = getStr(it, "id", "");
+                                item.title = getStr(it, "title", "");
+                                item.targetPath = getStr(it, "targetPath", "");
+                                item.args = getStr(it, "args", "");
+                                item.workingDir = getStr(it, "workingDir", "");
+                                if (it.contains("hexQ") && it.contains("hexR") &&
+                                    it["hexQ"].is_number_integer() && it["hexR"].is_number_integer()) {
+                                    item.hasHexPos = true;
+                                    item.hexQ = std::clamp(it["hexQ"].get<int>(), -32, 32);
+                                    item.hexR = std::clamp(it["hexR"].get<int>(), -32, 32);
+                                }
+                                box.items.push_back(std::move(item));
+                            } catch (const std::exception&) {
+                                // Skip only malformed item entry
+                            }
+                        }
+                    }
+
+                    if (b.contains("decorativeHexes") && b["decorativeHexes"].is_array()) {
+                        for (const auto& hx : b["decorativeHexes"].items_array()) {
+                            if (!hx.is_object()) continue;
+                            try {
+                                if (hx.contains("q") && hx.contains("r") &&
+                                    hx["q"].is_number_integer() && hx["r"].is_number_integer()) {
+                                    HexCoord coord;
+                                    coord.q = std::clamp(hx["q"].get<int>(), -32, 32);
+                                    coord.r = std::clamp(hx["r"].get<int>(), -32, 32);
+                                    box.decorativeHexes.push_back(coord);
+                                }
+                            } catch (const std::exception&) {
+                                // Skip malformed hex coord
+                            }
+                        }
+                    }
+
+                    cfg.boxes.push_back(std::move(box));
+                } catch (const std::exception&) {
+                    // Skip only malformed box entry; preserve remaining boxes
                 }
             }
-
-            cfg.boxes.push_back(std::move(box));
         }
-    }
 
-    outConfig = std::move(cfg);
-    return true;
+        outConfig = std::move(cfg);
+        return true;
+    } catch (const std::exception& ex) {
+        outError = ex.what();
+        return false;
+    } catch (...) {
+        outError = "Unknown exception in ConfigSchema::FromJson";
+        return false;
+    }
 }
 
 nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
     nlohmann::json root = nlohmann::json::object();
     root["schemaVersion"] = config.schemaVersion;
+    if (!config.buildTag.empty()) {
+        root["buildTag"] = config.buildTag;
+    }
 
     nlohmann::json g = nlohmann::json::object();
     g["enableGlobalHotkey"] = config.global.enableGlobalHotkey;
@@ -244,6 +357,19 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
     g["animEasing"] = config.global.animEasing;
     g["hoverDelayMs"] = config.global.hoverDelayMs;
     g["lockPosition"] = config.global.lockPosition;
+
+    nlohmann::json leftArr = nlohmann::json::array();
+    for (int id : config.global.panelLeftOrder) leftArr.push_back(id);
+    g["panelLeftOrder"] = std::move(leftArr);
+
+    nlohmann::json rightArr = nlohmann::json::array();
+    for (int id : config.global.panelRightOrder) rightArr.push_back(id);
+    g["panelRightOrder"] = std::move(rightArr);
+
+    nlohmann::json colArr = nlohmann::json::array();
+    for (int id : config.global.panelCollapsedIds) colArr.push_back(id);
+    g["panelCollapsedIds"] = std::move(colArr);
+
     root["global"] = std::move(g);
 
     nlohmann::json boxes = nlohmann::json::array();
@@ -252,6 +378,9 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["id"] = b.id;
         jb["name"] = b.name;
         jb["shape"] = b.shape;
+        jb["expandLayout"] = b.expandLayout;
+        jb["expandDirection"] = b.expandDirection;
+        jb["contentAlign"] = b.contentAlign;
         jb["material"] = b.material;
         jb["monitorId"] = b.monitorId;
         jb["x"] = b.x;
@@ -272,6 +401,10 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
         jb["customFontFile"] = b.customFontFile;
         jb["fontSize"] = b.fontSize;
         jb["fontWeight"] = b.fontWeight;
+        jb["itemFontFamily"] = b.itemFontFamily;
+        jb["itemCustomFontFile"] = b.itemCustomFontFile;
+        jb["itemFontSize"] = b.itemFontSize;
+        jb["itemFontWeight"] = b.itemFontWeight;
 
         nlohmann::json items = nlohmann::json::array();
         for (const auto& it : b.items) {
@@ -281,9 +414,23 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
             ji["targetPath"] = it.targetPath;
             ji["args"] = it.args;
             ji["workingDir"] = it.workingDir;
+            if (it.hasHexPos) {
+                ji["hexQ"] = it.hexQ;
+                ji["hexR"] = it.hexR;
+            }
             items.push_back(std::move(ji));
         }
         jb["items"] = std::move(items);
+        if (!b.decorativeHexes.empty()) {
+            nlohmann::json decos = nlohmann::json::array();
+            for (const auto& hx : b.decorativeHexes) {
+                nlohmann::json jh = nlohmann::json::object();
+                jh["q"] = hx.q;
+                jh["r"] = hx.r;
+                decos.push_back(std::move(jh));
+            }
+            jb["decorativeHexes"] = std::move(decos);
+        }
         boxes.push_back(std::move(jb));
     }
     root["boxes"] = std::move(boxes);

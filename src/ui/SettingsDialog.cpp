@@ -1,4 +1,5 @@
 #include "ui/SettingsDialog.h"
+#include "core/MonitorManager.h"
 #include "graphics/GraphicsContext.h"
 #include "resource.h"
 #include "ui/FontLoader.h"
@@ -27,7 +28,10 @@ constexpr wchar_t kRunValueName[] = L"FlexTile";
 #endif
 
 constexpr float kWinWidthDp = 960.0f;
-constexpr float kWinHeightDp = 760.0f;
+constexpr float kWinHeightDp = 860.0f;
+constexpr float kMinWinWidthDp = 820.0f;
+constexpr float kMinWinHeightDp = 740.0f;
+constexpr DWORD kDlgStyle = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
 
 enum EditCtrlId : int {
     kIdEdtHotkey = 9001,
@@ -177,7 +181,6 @@ bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId
     RegisterWindowClass(hInstance_);
     selectedBoxId_ = initialBoxId;
 
-    constexpr DWORD kDlgStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     hwnd_ = ::CreateWindowExW(
         WS_EX_APPWINDOW,
         kSettingsWindowClass,
@@ -215,6 +218,9 @@ bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId
     ::SetWindowPos(hwnd_, nullptr, 0, 0, adj.right - adj.left, adj.bottom - adj.top,
                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 
+    RECT clientRc{};
+    ::GetClientRect(hwnd_, &clientRc);
+    RecalculateLayout(PxToDp(clientRc.right - clientRc.left), PxToDp(clientRc.bottom - clientRc.top));
     LayoutEditControls();
     InitD2D();
     SyncEditsFromConfig();
@@ -222,7 +228,7 @@ bool SettingsDialog::Create(HINSTANCE hInstance, const std::string& initialBoxId
 
     ::ShowWindow(hwnd_, SW_SHOWNORMAL);
     ::UpdateWindow(hwnd_);
-    Logger::Info(L"Polished Direct2D SettingsDialog created on demand");
+    Logger::Info(L"Responsive Direct2D SettingsDialog created on demand");
     return true;
 }
 
@@ -267,6 +273,116 @@ void SettingsDialog::ReleaseD2D() {
     renderTarget_.Reset();
 }
 
+constexpr float kPanelHeaderDp = 38.0f;
+
+bool SettingsDialog::IsPanelCollapsed(int panelId) const {
+    AppConfig cfg = configManager_.GetConfigCopy();
+    const auto& col = cfg.global.panelCollapsedIds;
+    return std::find(col.begin(), col.end(), panelId) != col.end();
+}
+
+float SettingsDialog::GetPanelExpandedHeightDp(int panelId, const AppConfig& cfg, float colW) const {
+    constexpr float kInPad = 16.0f;
+    float cW = colW - 2.0f * kInPad;
+    switch (panelId) {
+        case 1: return 332.0f;
+        case 2: {
+            float chipX = 0.0f;
+            float chipY = 48.0f;
+            constexpr float kChipH = 28.0f;
+            for (const auto& b : cfg.boxes) {
+                std::wstring wName = PathUtils::Utf8ToWide(b.name);
+                if (wName.size() > 10) wName = wName.substr(0, 9) + L"…";
+                float chipW = std::clamp(38.0f + static_cast<float>(wName.size()) * 13.0f, 76.0f, 148.0f);
+                if (chipX + chipW > cW + 1.0f) {
+                    chipX = 0.0f;
+                    chipY += kChipH + 8.0f;
+                }
+                chipX += chipW + 8.0f;
+            }
+            float chipsBottom = cfg.boxes.empty() ? 48.0f : (chipY + kChipH);
+            float btnRowY = chipsBottom + 10.0f;
+            float shapeRowY = btnRowY + 38.0f;
+            float matRowY = shapeRowY + 36.0f;
+            float expRowY = matRowY + 36.0f;
+            float dirRowY = expRowY + 36.0f;
+            float alignRowY = dirRowY + 36.0f;
+            float backupRowY = alignRowY + 40.0f;
+            float saveLayoutRowY = backupRowY + 36.0f;
+            return saveLayoutRowY + 30.0f + 16.0f;
+        }
+        case 3: return 190.0f;
+        case 4: return 272.0f;
+        case 5: return 256.0f;
+        default: return 200.0f;
+    }
+}
+
+void SettingsDialog::RecalculateLayout(float clientW, float clientH) {
+    clientW_dp_ = std::max(kMinWinWidthDp, clientW);
+    clientH_dp_ = std::max(kMinWinHeightDp, clientH);
+
+    constexpr float kOuterPad = 16.0f;
+    constexpr float kColGap = 14.0f;
+    constexpr float kCardGap = 12.0f;
+
+    float colW = (clientW_dp_ - 2.0f * kOuterPad - kColGap) * 0.5f;
+    float leftX = kOuterPad;
+    float rightX = kOuterPad + colW + kColGap;
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    auto isCollapsed = [&](int pid) {
+        const auto& c = cfg.global.panelCollapsedIds;
+        return std::find(c.begin(), c.end(), pid) != c.end();
+    };
+    auto panelH = [&](int pid) {
+        return isCollapsed(pid) ? kPanelHeaderDp : GetPanelExpandedHeightDp(pid, cfg, colW);
+    };
+
+    float leftTotalH = kOuterPad;
+    for (size_t i = 0; i < cfg.global.panelLeftOrder.size(); ++i) {
+        leftTotalH += panelH(cfg.global.panelLeftOrder[i]);
+        if (i + 1 < cfg.global.panelLeftOrder.size()) leftTotalH += kCardGap;
+    }
+    leftTotalH += kOuterPad;
+
+    float rightTotalH = kOuterPad;
+    for (size_t i = 0; i < cfg.global.panelRightOrder.size(); ++i) {
+        rightTotalH += panelH(cfg.global.panelRightOrder[i]);
+        if (i + 1 < cfg.global.panelRightOrder.size()) rightTotalH += kCardGap;
+    }
+    rightTotalH += kOuterPad;
+
+    float maxContentH = std::max(leftTotalH, rightTotalH);
+    maxScrollY_dp_ = std::max(0.0f, maxContentH - clientH_dp_);
+    scrollY_dp_ = std::clamp(scrollY_dp_, 0.0f, maxScrollY_dp_);
+
+    auto assignRect = [&](int pid, const D2D1_RECT_F& r) {
+        switch (pid) {
+            case 1: card1_ = r; break;
+            case 2: card2_ = r; break;
+            case 3: card3_ = r; break;
+            case 4: card4_ = r; break;
+            case 5: card5_ = r; break;
+            default: break;
+        }
+    };
+
+    float yL = kOuterPad - scrollY_dp_;
+    for (int pid : cfg.global.panelLeftOrder) {
+        float h = panelH(pid);
+        assignRect(pid, D2D1::RectF(leftX, yL, leftX + colW, yL + h));
+        yL += h + kCardGap;
+    }
+
+    float yR = kOuterPad - scrollY_dp_;
+    for (int pid : cfg.global.panelRightOrder) {
+        float h = panelH(pid);
+        assignRect(pid, D2D1::RectF(rightX, yR, rightX + colW, yR + h));
+        yR += h + kCardGap;
+    }
+}
+
 void SettingsDialog::CreateEditControls() {
     editBgBrush_ = ::CreateSolidBrush(RGB(11, 15, 22));
     editFont_ = ::CreateFontW(
@@ -292,21 +408,55 @@ void SettingsDialog::CreateEditControls() {
 }
 
 void SettingsDialog::LayoutEditControls() {
-    // Center 20dp-high single-line EDIT inside 28dp / 26dp D2D rounded frames
-    if (edtHotkey_) {
-        ::MoveWindow(edtHotkey_, DpToPx(124), DpToPx(98), DpToPx(180), DpToPx(20), TRUE);
-    }
-    if (edtHex_) {
-        ::MoveWindow(edtHex_, DpToPx(584), DpToPx(300), DpToPx(90), DpToPx(20), TRUE);
-    }
-    if (edtR_) {
-        ::MoveWindow(edtR_, DpToPx(874), DpToPx(339), DpToPx(48), DpToPx(20), TRUE);
-    }
-    if (edtG_) {
-        ::MoveWindow(edtG_, DpToPx(874), DpToPx(371), DpToPx(48), DpToPx(20), TRUE);
-    }
-    if (edtB_) {
-        ::MoveWindow(edtB_, DpToPx(874), DpToPx(403), DpToPx(48), DpToPx(20), TRUE);
+    constexpr float kInPad = 16.0f;
+    float c1InX = card1_.left + kInPad;
+    float c1InW = (card1_.right - card1_.left) - 2.0f * kInPad;
+    float hotkeyW = std::max(110.0f, c1InW - 92.0f - 82.0f);
+
+    float c4InX = card4_.left + kInPad;
+    float c4InW = (card4_.right - card4_.left) - 2.0f * kInPad;
+    float rgbEditX = c4InX + c4InW - 50.0f;
+
+    bool p1Visible = !IsPanelCollapsed(1) && (card1_.top + 82.0f >= 4.0f) && (card1_.top + 102.0f <= clientH_dp_ - 4.0f);
+    bool p4Collapsed = IsPanelCollapsed(4);
+
+    auto syncVis = [](HWND h, bool vis) {
+        if (h) ::ShowWindow(h, vis ? SW_SHOWNOACTIVATE : SW_HIDE);
+    };
+    syncVis(edtHotkey_, p1Visible);
+    syncVis(edtHex_, !p4Collapsed && (card4_.top + 84.0f >= 4.0f) && (card4_.top + 104.0f <= clientH_dp_ - 4.0f));
+    syncVis(edtR_, !p4Collapsed && (card4_.top + 122.0f >= 4.0f) && (card4_.top + 142.0f <= clientH_dp_ - 4.0f));
+    syncVis(edtG_, !p4Collapsed && (card4_.top + 154.0f >= 4.0f) && (card4_.top + 174.0f <= clientH_dp_ - 4.0f));
+    syncVis(edtB_, !p4Collapsed && (card4_.top + 186.0f >= 4.0f) && (card4_.top + 206.0f <= clientH_dp_ - 4.0f));
+
+    HDWP hdwp = ::BeginDeferWindowPos(5);
+    if (hdwp) {
+        if (edtHotkey_) {
+            ::DeferWindowPos(hdwp, edtHotkey_, nullptr,
+                             DpToPx(c1InX + 92.0f), DpToPx(card1_.top + 82.0f),
+                             DpToPx(hotkeyW), DpToPx(20.0f), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (edtHex_) {
+            ::DeferWindowPos(hdwp, edtHex_, nullptr,
+                             DpToPx(c4InX + 86.0f), DpToPx(card4_.top + 84.0f),
+                             DpToPx(90.0f), DpToPx(20.0f), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (edtR_) {
+            ::DeferWindowPos(hdwp, edtR_, nullptr,
+                             DpToPx(rgbEditX), DpToPx(card4_.top + 122.0f),
+                             DpToPx(46.0f), DpToPx(20.0f), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (edtG_) {
+            ::DeferWindowPos(hdwp, edtG_, nullptr,
+                             DpToPx(rgbEditX), DpToPx(card4_.top + 154.0f),
+                             DpToPx(46.0f), DpToPx(20.0f), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        if (edtB_) {
+            ::DeferWindowPos(hdwp, edtB_, nullptr,
+                             DpToPx(rgbEditX), DpToPx(card4_.top + 186.0f),
+                             DpToPx(46.0f), DpToPx(20.0f), SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        ::EndDeferWindowPos(hdwp);
     }
 }
 
@@ -377,112 +527,214 @@ void SettingsDialog::RebuildWidgets() {
         widgets_.push_back(std::move(wg));
     };
 
-    // ==================== Left Column (x = 18..466, w = 448) ====================
-    // Card 1: 交互、快捷键与动画 (y=16, h=330)
-    add(kW_ToggleHotkey, WidgetKind::Toggle, 34, 62, 240, 24, L"启用全局显示/隐藏快捷键", false, cfg.global.enableGlobalHotkey);
-    add(kW_ApplyHotkey, WidgetKind::PrimaryButton, 316, 94, 72, 28, L"应用");
-
-    add(kW_TrigClick, WidgetKind::SegButton, 200, 134, 120, 28, L"点击展开", cfg.global.triggerMode != "hover");
-    add(kW_TrigHover, WidgetKind::SegButton, 324, 134, 120, 28, L"悬停展开", cfg.global.triggerMode == "hover");
-
-    add(kW_EaseOut, WidgetKind::SegButton, 168, 172, 90, 28, L"平滑缓出", cfg.global.animEasing != "spring" && cfg.global.animEasing != "linear");
-    add(kW_EaseSpring, WidgetKind::SegButton, 260, 172, 90, 28, L"微弹回弹", cfg.global.animEasing == "spring");
-    add(kW_EaseLinear, WidgetKind::SegButton, 352, 172, 92, 28, L"线性匀速", cfg.global.animEasing == "linear");
-
-    addSlider(kW_SldAnimDur, 34, 228, 412, 80, 600, cfg.global.animDurationMs);
-    bool isHover = (cfg.global.triggerMode == "hover");
-    addSlider(kW_SldHoverDelay, 34, 276, 412, 50, 600, cfg.global.hoverDelayMs, !isHover);
-
-    add(kW_ToggleLockPos, WidgetKind::Toggle, 34, 310, 200, 24, L"全局锁定磁贴位置", false, cfg.global.lockPosition);
-    add(kW_ToggleAutoStart, WidgetKind::Toggle, 254, 310, 195, 24, L"开机自动启动", false, IsAutoStartEnabled());
-
-    // Card 2: 盒子管理、形态与材质 (y=358, h=386)
-    // "样式应用到全部" strictly inside Card 2 header (10dp from top edge)
-    add(kW_ApplyAll, WidgetKind::Button, 310, 366, 140, 26, L"样式应用到全部");
-
-    // Dynamic wrapping Box Chips starting at y=408
-    float chipX = 34.0f;
-    float chipY = 408.0f;
-    const float chipH = 28.0f;
-    for (int i = 0; i < static_cast<int>(cfg.boxes.size()); ++i) {
-        const auto& b = cfg.boxes[i];
-        std::wstring wName = PathUtils::Utf8ToWide(b.name);
-        if (wName.size() > 10) wName = wName.substr(0, 9) + L"…";
-        float chipW = std::clamp(38.0f + static_cast<float>(wName.size()) * 13.0f, 76.0f, 148.0f);
-        if (chipX + chipW > 450.0f) {
-            chipX = 34.0f;
-            chipY += chipH + 8.0f;
+    auto addSegRow = [&](float startX, float y, float totalW, float h, float gap,
+                         const std::vector<std::tuple<int, std::wstring, bool>>& items) {
+        int count = static_cast<int>(items.size());
+        if (count <= 0) return;
+        float btnW = (totalW - gap * static_cast<float>(count - 1)) / static_cast<float>(count);
+        for (int i = 0; i < count; ++i) {
+            add(std::get<0>(items[i]), WidgetKind::SegButton,
+                startX + static_cast<float>(i) * (btnW + gap), y, btnW, h,
+                std::get<1>(items[i]), std::get<2>(items[i]));
         }
-        Widget cw;
-        cw.id = kW_BoxChipBase + i;
-        cw.kind = WidgetKind::BoxChip;
-        cw.rect = D2D1::RectF(chipX, chipY, chipX + chipW, chipY + chipH);
-        cw.label = wName;
-        cw.active = (b.id == selectedBoxId_);
-        cw.dotColor = HexToD2D(b.accentColor, 1.0f);
-        cw.extraId = b.id;
-        widgets_.push_back(std::move(cw));
-        chipX += chipW + 8.0f;
-    }
-    chipsBottomY_ = cfg.boxes.empty() ? 408.0f : (chipY + chipH);
+    };
 
-    float btnRowY = chipsBottomY_ + 12.0f;
-    add(kW_NewBox, WidgetKind::PrimaryButton, 34, btnRowY, 132, 30, L"+ 新建盒子");
-    add(kW_RenameBox, WidgetKind::Button, 176, btnRowY, 132, 30, L"重命名");
-    add(kW_DeleteBox, WidgetKind::DangerButton, 318, btnRowY, 132, 30, L"删除此盒子");
+    constexpr float kInPad = 16.0f;
+
+    // ==================== Card 1: 交互、快捷键与动画 ====================
+    if (!IsPanelCollapsed(1)) {
+        float c1X = card1_.left + kInPad;
+        float c1W = (card1_.right - card1_.left) - 2.0f * kInPad;
+        float c1Top = card1_.top;
+
+        add(kW_ToggleHotkey, WidgetKind::Toggle, c1X, c1Top + 46.0f, 240.0f, 24.0f, L"启用全局显示/隐藏快捷键", false, cfg.global.enableGlobalHotkey);
+        add(kW_ApplyHotkey, WidgetKind::PrimaryButton, c1X + c1W - 72.0f, c1Top + 78.0f, 72.0f, 28.0f, L"应用");
+
+        addSegRow(c1X + 100.0f, c1Top + 118.0f, c1W - 100.0f, 28.0f, 4.0f, {
+            {kW_TrigClick, L"点击展开", cfg.global.triggerMode != "hover"},
+            {kW_TrigHover, L"悬停展开", cfg.global.triggerMode == "hover"}
+        });
+
+        addSegRow(c1X + 100.0f, c1Top + 156.0f, c1W - 100.0f, 28.0f, 4.0f, {
+            {kW_EaseOut, L"平滑缓出", cfg.global.animEasing != "spring" && cfg.global.animEasing != "linear"},
+            {kW_EaseSpring, L"微弹回弹", cfg.global.animEasing == "spring"},
+            {kW_EaseLinear, L"线性匀速", cfg.global.animEasing == "linear"}
+        });
+
+        addSlider(kW_SldAnimDur, c1X, c1Top + 212.0f, c1W, 80, 600, cfg.global.animDurationMs);
+        bool isHover = (cfg.global.triggerMode == "hover");
+        addSlider(kW_SldHoverDelay, c1X, c1Top + 260.0f, c1W, 50, 600, cfg.global.hoverDelayMs, !isHover);
+
+        add(kW_ToggleLockPos, WidgetKind::Toggle, c1X, c1Top + 294.0f, c1W * 0.52f, 24.0f, L"全局锁定磁贴位置", false, cfg.global.lockPosition);
+        add(kW_ToggleAutoStart, WidgetKind::Toggle, c1X + c1W * 0.54f, c1Top + 294.0f, c1W * 0.46f, 24.0f, L"开机自动启动", false, IsAutoStartEnabled());
+    }
+
+    // ==================== Card 2: 盒子管理、形态与材质 ====================
+    if (!IsPanelCollapsed(2)) {
+        float c2X = card2_.left + kInPad;
+        float c2W = (card2_.right - card2_.left) - 2.0f * kInPad;
+        float c2Top = card2_.top;
+
+        add(kW_ApplyAll, WidgetKind::Button, c2X + c2W - 266.0f, c2Top + 8.0f, 118.0f, 26.0f, L"样式应用到全部");
+        add(kW_SaveLayout, WidgetKind::PrimaryButton, c2X + c2W - 142.0f, c2Top + 8.0f, 126.0f, 26.0f, L"保存当前布局");
+
+        // Flex-wrap Box Chips
+        float chipX = c2X;
+        float chipY = c2Top + 48.0f;
+        constexpr float kChipH = 28.0f;
+        for (int i = 0; i < static_cast<int>(cfg.boxes.size()); ++i) {
+            const auto& b = cfg.boxes[i];
+            std::wstring wName = PathUtils::Utf8ToWide(b.name);
+            if (wName.size() > 10) wName = wName.substr(0, 9) + L"…";
+            float chipW = std::clamp(38.0f + static_cast<float>(wName.size()) * 13.0f, 76.0f, 148.0f);
+            if (chipX + chipW > c2X + c2W + 1.0f) {
+                chipX = c2X;
+                chipY += kChipH + 8.0f;
+            }
+            Widget cw;
+            cw.id = kW_BoxChipBase + i;
+            cw.kind = WidgetKind::BoxChip;
+            cw.rect = D2D1::RectF(chipX, chipY, chipX + chipW, chipY + kChipH);
+            cw.label = wName;
+            cw.active = (b.id == selectedBoxId_);
+            cw.dotColor = HexToD2D(b.accentColor, 1.0f);
+            cw.extraId = b.id;
+            widgets_.push_back(std::move(cw));
+            chipX += chipW + 8.0f;
+        }
+        chipsBottomY_ = cfg.boxes.empty() ? (c2Top + 48.0f) : (chipY + kChipH);
+
+        float btnRowY = chipsBottomY_ + 10.0f;
+        float btn4W = (c2W - 24.0f) / 4.0f;
+        add(kW_NewBox, WidgetKind::PrimaryButton, c2X, btnRowY, btn4W, 28.0f, L"+ 新建盒子");
+        add(kW_RenameBox, WidgetKind::Button, c2X + btn4W + 8.0f, btnRowY, btn4W, 28.0f, L"重命名");
+        add(kW_CenterBox, WidgetKind::Button, c2X + (btn4W + 8.0f) * 2.0f, btnRowY, btn4W, 28.0f, L"居中到屏幕");
+        add(kW_DeleteBox, WidgetKind::DangerButton, c2X + (btn4W + 8.0f) * 3.0f, btnRowY, btn4W, 28.0f, L"删除此盒子");
+
+        if (box != nullptr) {
+            float shapeRowY = btnRowY + 38.0f;
+            float matRowY = shapeRowY + 36.0f;
+            float expRowY = matRowY + 36.0f;
+            float dirRowY = expRowY + 36.0f;
+            float alignRowY = dirRowY + 36.0f;
+            float backupRowY = alignRowY + 40.0f;
+            float segX = c2X + 88.0f;
+            float segW = c2W - 88.0f;
+
+            addSegRow(segX, shapeRowY, segW, 28.0f, 4.0f, {
+                {kW_ShapeLine, L"细长横线", box->shape == "line"},
+                {kW_Shape1x1, L"1×1", box->shape == "1x1"},
+                {kW_Shape2x1, L"2×1", box->shape == "2x1"},
+                {kW_Shape2x2, L"2×2", box->shape == "2x2"}
+            });
+            addSegRow(segX, matRowY, segW, 28.0f, 4.0f, {
+                {kW_MatGlass, L"毛玻璃", box->material == "glass"},
+                {kW_MatGhost, L"极简线框", box->material == "ghost"},
+                {kW_MatSolid, L"纯色卡片", box->material == "solid"}
+            });
+            addSegRow(segX, expRowY, segW, 28.0f, 4.0f, {
+                {kW_ExpGrid, L"网格", box->expandLayout != "horizontal" && box->expandLayout != "vertical" && box->expandLayout != "radial" && box->expandLayout != "honeycomb"},
+                {kW_ExpHoriz, L"横条", box->expandLayout == "horizontal"},
+                {kW_ExpVert, L"列表", box->expandLayout == "vertical"},
+                {kW_ExpRadial, L"圆形", box->expandLayout == "radial"},
+                {kW_ExpHoneycomb, L"蜂窝", box->expandLayout == "honeycomb"}
+            });
+            addSegRow(segX, dirRowY, segW, 28.0f, 4.0f, {
+                {kW_DirAuto, L"自动", box->expandDirection != "left" && box->expandDirection != "right" && box->expandDirection != "up" && box->expandDirection != "down"},
+                {kW_DirLeft, L"向左", box->expandDirection == "left"},
+                {kW_DirRight, L"向右", box->expandDirection == "right"},
+                {kW_DirUp, L"向上", box->expandDirection == "up"},
+                {kW_DirDown, L"向下", box->expandDirection == "down"}
+            });
+            addSegRow(segX, alignRowY, segW, 28.0f, 4.0f, {
+                {kW_AlignStart, L"靠左 (start)", box->contentAlign != "end" && box->contentAlign != "auto"},
+                {kW_AlignEnd, L"靠右 (end)", box->contentAlign == "end"},
+                {kW_AlignAuto, L"自动", box->contentAlign == "auto"}
+            });
+
+            float btn3W = (c2W - 16.0f) / 3.0f;
+            float saveLayoutRowY = backupRowY + 36.0f;
+            add(kW_ExportConfig, WidgetKind::Button, c2X, backupRowY, btn3W, 28.0f, L"导出配置...");
+            add(kW_ImportConfig, WidgetKind::Button, c2X + btn3W + 8.0f, backupRowY, btn3W, 28.0f, L"导入配置...");
+            add(kW_RestoreHistory, WidgetKind::Button, c2X + (btn3W + 8.0f) * 2.0f, backupRowY, btn3W, 28.0f, L"恢复历史快照...");
+            add(kW_SaveLayoutBackup, WidgetKind::PrimaryButton, c2X, saveLayoutRowY, c2W, 30.0f, L"保存当前布局（含屏幕位置）");
+        }
+    }
 
     if (box != nullptr) {
-        float shapeRowY = btnRowY + 46.0f;
-        float matRowY = shapeRowY + 44.0f;
-        add(kW_ShapeLine, WidgetKind::SegButton, 142, shapeRowY, 84, 28, L"细长横线", box->shape == "line");
-        add(kW_Shape1x1, WidgetKind::SegButton, 228, shapeRowY, 70, 28, L"1×1", box->shape == "1x1");
-        add(kW_Shape2x1, WidgetKind::SegButton, 300, shapeRowY, 70, 28, L"2×1", box->shape == "2x1");
-        add(kW_Shape2x2, WidgetKind::SegButton, 372, shapeRowY, 72, 28, L"2×2", box->shape == "2x2");
+        // ==================== Card 3: 字体排版 ====================
+        if (!IsPanelCollapsed(3)) {
+            float c3X = card3_.left + kInPad;
+            float c3W = (card3_.right - card3_.left) - 2.0f * kInPad;
+            float c3Top = card3_.top;
 
-        add(kW_MatGlass, WidgetKind::SegButton, 142, matRowY, 98, 28, L"毛玻璃", box->material == "glass");
-        add(kW_MatGhost, WidgetKind::SegButton, 242, matRowY, 100, 28, L"极简线框", box->material == "ghost");
-        add(kW_MatSolid, WidgetKind::SegButton, 344, matRowY, 100, 28, L"纯色卡片", box->material == "solid");
+            add(kW_ImportFont, WidgetKind::PrimaryButton, c3X + c3W - 148.0f, c3Top + 8.0f, 132.0f, 26.0f, L"导入 .ttf / .otf...");
+            addSegRow(c3X + c3W - 294.0f, c3Top + 9.0f, 138.0f, 24.0f, 4.0f, {
+                {kW_FontTargetBox, L"盒子标题", fontTargetIndex_ == 0},
+                {kW_FontTargetItem, L"内部应用", fontTargetIndex_ == 1}
+            });
 
-        // ==================== Right Column (x = 484..942, w = 458) ====================
-        // Card 3: 字体排版 (y=16, h=188)
-        add(kW_ImportFont, WidgetKind::PrimaryButton, 782, 24, 142, 26, L"导入 .ttf / .otf...");
-        add(kW_FontDropdown, WidgetKind::FontDropdown, 594, 64, 330, 28, PathUtils::Utf8ToWide(box->fontFamily));
+            const std::string& activeFamily = (fontTargetIndex_ == 1) ? box->itemFontFamily : box->fontFamily;
+            int activeSize = (fontTargetIndex_ == 1) ? box->itemFontSize : box->fontSize;
+            int activeWeight = (fontTargetIndex_ == 1) ? box->itemFontWeight : box->fontWeight;
+            int minFSize = (fontTargetIndex_ == 1) ? 9 : 10;
+            int maxFSize = (fontTargetIndex_ == 1) ? 20 : 24;
 
-        addSlider(kW_SldFontSize, 500, 160, 240, 10, 24, box->fontSize);
-        add(kW_Weight400, WidgetKind::SegButton, 750, 156, 86, 28, L"常规 400", box->fontWeight < 600);
-        add(kW_Weight700, WidgetKind::SegButton, 838, 156, 86, 28, L"加粗 700", box->fontWeight >= 600);
+            add(kW_FontDropdown, WidgetKind::FontDropdown, c3X + 94.0f, c3Top + 48.0f, c3W - 94.0f, 28.0f, PathUtils::Utf8ToWide(activeFamily));
+            addSlider(kW_SldFontSize, c3X, c3Top + 144.0f, c3W - 186.0f, minFSize, maxFSize, activeSize);
+            addSegRow(c3X + c3W - 174.0f, c3Top + 140.0f, 174.0f, 28.0f, 4.0f, {
+                {kW_Weight400, L"常规 400", activeWeight < 600},
+                {kW_Weight700, L"加粗 700", activeWeight >= 600}
+            });
+        }
 
-        // Card 4: 独立色彩 (RGB / HEX) (y=216, h=266)
-        add(kW_ColorTargetBg, WidgetKind::SegButton, 502, 260, 102, 26, L"盒子底色", colorTargetIndex_ == 0);
-        add(kW_ColorTargetText, WidgetKind::SegButton, 606, 260, 102, 26, L"字体颜色", colorTargetIndex_ == 1);
-        add(kW_ColorTargetAcc, WidgetKind::SegButton, 710, 260, 104, 26, L"强调圆点", colorTargetIndex_ == 2);
-        add(kW_ColorTargetBorder, WidgetKind::SegButton, 816, 260, 104, 26, L"边框颜色", colorTargetIndex_ == 3);
+        // ==================== Card 4: 独立色彩 (RGB / HEX) ====================
+        if (!IsPanelCollapsed(4)) {
+            float c4X = card4_.left + kInPad;
+            float c4W = (card4_.right - card4_.left) - 2.0f * kInPad;
+            float c4Top = card4_.top;
 
-        // HEX row strictly horizontally middle-aligned at y=296..324 (h=28)
-        Widget sw;
-        sw.id = kW_None;
-        sw.kind = WidgetKind::ColorSwatch;
-        sw.rect = D2D1::RectF(686, 298, 718, 322);
-        sw.dotColor = HexToD2D(GetActiveColorField(*box), 1.0f);
-        widgets_.push_back(std::move(sw));
-        add(kW_ChooseColor, WidgetKind::Button, 730, 296, 100, 28, L"取色器...");
+            addSegRow(c4X, c4Top + 44.0f, c4W, 26.0f, 4.0f, {
+                {kW_ColorTargetBg, L"盒子底色", colorTargetIndex_ == 0},
+                {kW_ColorTargetText, L"字体颜色", colorTargetIndex_ == 1},
+                {kW_ColorTargetAcc, L"强调圆点", colorTargetIndex_ == 2},
+                {kW_ColorTargetBorder, L"边框颜色", colorTargetIndex_ == 3}
+            });
 
-        int r = 28, g = 32, b = 40;
-        ParseHexRgb(GetActiveColorField(*box), r, g, b);
-        addSlider(kW_SldR, 528, 339, 332, 0, 255, r);
-        addSlider(kW_SldG, 528, 371, 332, 0, 255, g);
-        addSlider(kW_SldB, 528, 403, 332, 0, 255, b);
+            Widget sw;
+            sw.id = kW_None;
+            sw.kind = WidgetKind::ColorSwatch;
+            sw.rect = D2D1::RectF(c4X + 188.0f, c4Top + 82.0f, c4X + 220.0f, c4Top + 106.0f);
+            sw.dotColor = HexToD2D(GetActiveColorField(*box), 1.0f);
+            widgets_.push_back(std::move(sw));
+            add(kW_ChooseColor, WidgetKind::Button, c4X + 232.0f, c4Top + 80.0f, 100.0f, 28.0f, L"取色器...");
 
-        addSlider(kW_SldBgAlpha, 500, 454, 424, 10, 100, static_cast<int>(box->bgAlpha * 100.0 + 0.5));
+            int r = 28, g = 32, b = 40;
+            ParseHexRgb(GetActiveColorField(*box), r, g, b);
+            float rgbSliderW = c4W - 28.0f - 64.0f;
+            addSlider(kW_SldR, c4X + 28.0f, c4Top + 122.0f, rgbSliderW, 0, 255, r);
+            addSlider(kW_SldG, c4X + 28.0f, c4Top + 154.0f, rgbSliderW, 0, 255, g);
+            addSlider(kW_SldB, c4X + 28.0f, c4Top + 186.0f, rgbSliderW, 0, 255, b);
 
-        // Card 5: 边框、圆角与几何参数 (y=494, h=250)
-        addSlider(kW_SldBoxWidth, 500, 558, 202, 60, 600, box->width);
-        addSlider(kW_SldBoxHeight, 722, 558, 202, 32, 450, box->height);
-        addSlider(kW_SldBorderWidth, 500, 610, 202, 0, 30, static_cast<int>(box->borderWidth * 10.0 + 0.5));
-        addSlider(kW_SldGridAlpha, 722, 610, 202, 0, 50, static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5));
-        addSlider(kW_SldBorderRadius, 500, 662, 202, 0, 99, box->borderRadius);
-        addSlider(kW_SldDotSize, 722, 662, 202, 4, 16, box->dotSize);
-        addSlider(kW_SldIconRadius, 500, 714, 424, 2, 20, box->iconRadius);
+            addSlider(kW_SldBgAlpha, c4X, c4Top + 236.0f, c4W, 10, 100, static_cast<int>(box->bgAlpha * 100.0 + 0.5));
+        }
+
+        // ==================== Card 5: 边框、圆角与几何参数 ====================
+        if (!IsPanelCollapsed(5)) {
+            float c5X = card5_.left + kInPad;
+            float c5W = (card5_.right - card5_.left) - 2.0f * kInPad;
+            float c5Top = card5_.top;
+            float subW = (c5W - 16.0f) * 0.5f;
+            float col2X = c5X + subW + 16.0f;
+
+            addSlider(kW_SldBoxWidth, c5X, c5Top + 66.0f, subW, 60, 600, box->width);
+            addSlider(kW_SldBoxHeight, col2X, c5Top + 66.0f, subW, 32, 450, box->height);
+            addSlider(kW_SldBorderWidth, c5X, c5Top + 118.0f, subW, 0, 30, static_cast<int>(box->borderWidth * 10.0 + 0.5));
+            addSlider(kW_SldGridAlpha, col2X, c5Top + 118.0f, subW, 0, 50, static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5));
+            addSlider(kW_SldBorderRadius, c5X, c5Top + 170.0f, subW, 0, 99, box->borderRadius);
+            addSlider(kW_SldDotSize, col2X, c5Top + 170.0f, subW, 4, 16, box->dotSize);
+            addSlider(kW_SldIconRadius, c5X, c5Top + 220.0f, c5W, 2, 20, box->iconRadius);
+        }
     }
 }
 
@@ -528,26 +780,45 @@ void SettingsDialog::Render() {
     dwrite->CreateTextFormat(L"Consolas", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
                              DWRITE_FONT_STRETCH_NORMAL, 13.5f, L"en-US", &numFmt);
 
-    auto drawCard = [&](float x, float y, float w, float h, const wchar_t* title) {
-        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), 12.0f, 12.0f);
+    auto drawCard = [&](int panelId, const D2D1_RECT_F& r, const wchar_t* title) {
+        bool collapsed = IsPanelCollapsed(panelId);
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 12.0f, 12.0f);
         renderTarget_->FillRoundedRectangle(rr, cardBg.Get());
 
-        // Soft top header band
-        D2D1_ROUNDED_RECT hdrBand = D2D1::RoundedRect(D2D1::RectF(x + 1.0f, y + 1.0f, x + w - 1.0f, y + 38.0f), 11.0f, 11.0f);
+        D2D1_ROUNDED_RECT hdrBand = D2D1::RoundedRect(
+            D2D1::RectF(r.left + 1.0f, r.top + 1.0f, r.right - 1.0f, r.top + 37.0f), 11.0f, 11.0f);
         renderTarget_->FillRoundedRectangle(hdrBand, cardHeaderBg.Get());
 
-        // 3dp accent vertical bar on left of header title
         renderTarget_->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x + 12.0f, y + 11.0f, x + 15.0f, y + 29.0f), 1.5f, 1.5f),
+            D2D1::RoundedRect(D2D1::RectF(r.left + 12.0f, r.top + 11.0f, r.left + 15.0f, r.top + 27.0f), 1.5f, 1.5f),
             accentBrush.Get());
 
         renderTarget_->DrawRoundedRectangle(rr, cardBorder.Get(), 1.0f);
 
+        // Collapse chevron (▼ / ▶)
+        const wchar_t* chevron = collapsed ? L"▶" : L"▼";
+        if (btnFmt) {
+            btnFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            btnFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            renderTarget_->DrawTextW(chevron, 1, btnFmt.Get(),
+                                     D2D1::RectF(r.left + 18.0f, r.top + 4.0f, r.left + 34.0f, r.top + 36.0f),
+                                     mutedBrush.Get());
+        }
+
         if (hdrFmt) {
             hdrFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             renderTarget_->DrawTextW(title, static_cast<UINT32>(wcslen(title)), hdrFmt.Get(),
-                                     D2D1::RectF(x + 24.0f, y + 4.0f, x + w - 14.0f, y + 36.0f),
+                                     D2D1::RectF(r.left + 36.0f, r.top + 4.0f, r.right - 28.0f, r.top + 36.0f),
                                      secHeaderBrush.Get());
+        }
+
+        // Blender-style 2x3 drag handle dots on right
+        for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 2; ++col) {
+                float dx = r.right - 20.0f + col * 5.0f;
+                float dy = r.top + 13.0f + row * 6.0f;
+                renderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(dx, dy), 1.3f, 1.3f), mutedBrush.Get());
+            }
         }
     };
 
@@ -567,99 +838,149 @@ void SettingsDialog::Render() {
         renderTarget_->DrawRoundedRectangle(rr, editBoxBorderBrush.Get(), 1.0f);
     };
 
-    // Draw 5 Section Cards
-    drawCard(18, 16, 448, 330, L"1. 交互、快捷键与动画");
-    drawCard(18, 358, 448, 386, L"2. 盒子管理、形态与材质");
-    drawCard(484, 16, 458, 188, L"3. 字体排版 (Typography)");
-    drawCard(484, 216, 458, 266, L"4. 独立色彩 (RGB / HEX)");
-    drawCard(484, 494, 458, 250, L"5. 边框、圆角与几何参数");
-
-    // Segmented group backdrops
     auto drawSegTrack = [&](float x, float y, float w, float h) {
         renderTarget_->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x, y, x + w, y + h), 7.0f, 7.0f), segBgBrush.Get());
     };
-    drawSegTrack(198, 132, 248, 32);
-    drawSegTrack(166, 170, 280, 32);
 
-    float btnRowY = chipsBottomY_ + 12.0f;
-    float shapeRowY = btnRowY + 46.0f;
-    float matRowY = shapeRowY + 44.0f;
-    drawSegTrack(140, shapeRowY - 2.0f, 306, 32);
-    drawSegTrack(140, matRowY - 2.0f, 306, 32);
+    drawCard(1, card1_, L"1. 交互、快捷键与动画");
+    drawCard(2, card2_, L"2. 盒子管理、形态与材质");
+    drawCard(3, card3_, L"3. 字体排版");
+    drawCard(4, card4_, L"4. 独立色彩 (RGB / HEX)");
+    drawCard(5, card5_, L"5. 边框、圆角与几何参数");
 
-    drawSegTrack(748, 154, 178, 32);
-    drawSegTrack(500, 258, 422, 30);
+    constexpr float kInPad = 16.0f;
 
-    // Static Labels
-    drawText(L"快捷键组合:", 34, 94, 86, 28, labelFmt.Get(), textBrush.Get());
-    drawEditFrame(124, 98, 180, 20);
-    drawText(L"展开方式", 34, 134, 140, 28, labelFmt.Get(), textBrush.Get());
-    drawText(L"动画曲线", 34, 172, 120, 28, labelFmt.Get(), textBrush.Get());
+    // Card 1 static labels
+    if (!IsPanelCollapsed(1)) {
+        float c1X = card1_.left + kInPad;
+        float c1W = (card1_.right - card1_.left) - 2.0f * kInPad;
+        float c1Top = card1_.top;
+        float hotkeyW = std::max(110.0f, c1W - 92.0f - 82.0f);
 
-    drawText(L"动画时长", 34, 208, 140, 20, labelFmt.Get(), textBrush.Get());
-    drawText(std::to_wstring(cfg.global.animDurationMs) + L" ms", 340, 208, 106, 20, numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        drawSegTrack(c1X + 98.0f, c1Top + 116.0f, c1W - 96.0f, 32.0f);
+        drawSegTrack(c1X + 98.0f, c1Top + 154.0f, c1W - 96.0f, 32.0f);
 
-    drawText(L"悬停触发延迟", 34, 256, 160, 20, labelFmt.Get(),
-             cfg.global.triggerMode == "hover" ? textBrush.Get() : mutedBrush.Get());
-    drawText(std::to_wstring(cfg.global.hoverDelayMs) + L" ms", 340, 256, 106, 20, numFmt.Get(),
-             cfg.global.triggerMode == "hover" ? valueBrush.Get() : mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        drawText(L"快捷键组合:", c1X, c1Top + 78.0f, 86.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawEditFrame(c1X + 92.0f, c1Top + 82.0f, hotkeyW, 20.0f);
+        drawText(L"展开方式", c1X, c1Top + 118.0f, 96.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawText(L"动画曲线", c1X, c1Top + 156.0f, 96.0f, 28.0f, labelFmt.Get(), textBrush.Get());
 
-    drawText(L"盒子形态", 34, shapeRowY, 100, 28, labelFmt.Get(), textBrush.Get());
-    drawText(L"盒子材质", 34, matRowY, 100, 28, labelFmt.Get(), textBrush.Get());
+        drawText(L"动画时长", c1X, c1Top + 192.0f, 140.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+        drawText(std::to_wstring(cfg.global.animDurationMs) + L" ms", c1X + c1W - 106.0f, c1Top + 192.0f, 106.0f, 20.0f,
+                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+        drawText(L"悬停触发延迟", c1X, c1Top + 240.0f, 160.0f, 20.0f, labelFmt.Get(),
+                 cfg.global.triggerMode == "hover" ? textBrush.Get() : mutedBrush.Get());
+        drawText(std::to_wstring(cfg.global.hoverDelayMs) + L" ms", c1X + c1W - 106.0f, c1Top + 240.0f, 106.0f, 20.0f,
+                 numFmt.Get(), cfg.global.triggerMode == "hover" ? valueBrush.Get() : mutedBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
+
+    // Card 2 static labels
+    if (!IsPanelCollapsed(2)) {
+        float c2X = card2_.left + kInPad;
+        float c2W = (card2_.right - card2_.left) - 2.0f * kInPad;
+        float btnRowY = chipsBottomY_ + 10.0f;
+        float shapeRowY = btnRowY + 38.0f;
+        float matRowY = shapeRowY + 36.0f;
+        float expRowY = matRowY + 36.0f;
+        float dirRowY = expRowY + 36.0f;
+        float alignRowY = dirRowY + 36.0f;
+
+        drawSegTrack(c2X + 86.0f, shapeRowY - 2.0f, c2W - 84.0f, 32.0f);
+        drawSegTrack(c2X + 86.0f, matRowY - 2.0f, c2W - 84.0f, 32.0f);
+        drawSegTrack(c2X + 86.0f, expRowY - 2.0f, c2W - 84.0f, 32.0f);
+        drawSegTrack(c2X + 86.0f, dirRowY - 2.0f, c2W - 84.0f, 32.0f);
+        drawSegTrack(c2X + 86.0f, alignRowY - 2.0f, c2W - 84.0f, 32.0f);
+        drawText(L"盒子形态", c2X, shapeRowY, 84.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawText(L"盒子材质", c2X, matRowY, 84.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawText(L"展开形态", c2X, expRowY, 84.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawText(L"展开方向", c2X, dirRowY, 84.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+        drawText(L"内部排版", c2X, alignRowY, 84.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+    }
 
     if (box != nullptr) {
-        drawText(L"系统字体:", 500, 64, 90, 28, labelFmt.Get(), textBrush.Get());
-        drawText(L"当前外部字体:", 500, 100, 118, 22, labelFmt.Get(), mutedBrush.Get());
-        std::wstring customFontDisp = box->customFontFile.empty()
-                                          ? L"(使用系统字体)"
-                                          : PathUtils::Utf8ToWide(box->customFontFile);
-        drawText(customFontDisp, 622, 100, 302, 22, btnFmt.Get(),
-                 box->customFontFile.empty() ? mutedBrush.Get() : secHeaderBrush.Get());
+        // Card 3 static labels
+        if (!IsPanelCollapsed(3)) {
+            float c3X = card3_.left + kInPad;
+            float c3W = (card3_.right - card3_.left) - 2.0f * kInPad;
+            float c3Top = card3_.top;
+            drawSegTrack(c3X + c3W - 296.0f, c3Top + 7.0f, 142.0f, 28.0f);
+            drawSegTrack(c3X + c3W - 176.0f, c3Top + 138.0f, 178.0f, 32.0f);
 
-        drawText(L"字体大小: " + std::to_wstring(box->fontSize) + L" dp", 500, 134, 220, 20, labelFmt.Get(), textBrush.Get());
+            const std::string& activeCustomFont = (fontTargetIndex_ == 1) ? box->itemCustomFontFile : box->customFontFile;
+            int activeSize = (fontTargetIndex_ == 1) ? box->itemFontSize : box->fontSize;
 
-        drawText(L"HEX 色值:", 500, 296, 80, 28, labelFmt.Get(), textBrush.Get());
-        drawEditFrame(584, 300, 90, 20);
+            drawText(L"系统字体:", c3X, c3Top + 48.0f, 90.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+            drawText(L"当前外部字体:", c3X, c3Top + 84.0f, 118.0f, 22.0f, labelFmt.Get(), mutedBrush.Get());
+            std::wstring customFontDisp = activeCustomFont.empty() ? L"(使用系统字体)" : PathUtils::Utf8ToWide(activeCustomFont);
+            drawText(customFontDisp, c3X + 122.0f, c3Top + 84.0f, c3W - 122.0f, 22.0f, btnFmt.Get(),
+                     activeCustomFont.empty() ? mutedBrush.Get() : secHeaderBrush.Get());
+            drawText(L"字体大小: " + std::to_wstring(activeSize) + L" dp", c3X, c3Top + 118.0f, 220.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+        }
 
-        drawText(L"R", 504, 339, 20, 20, numFmt.Get(), mutedBrush.Get());
-        drawEditFrame(874, 339, 48, 20);
-        drawText(L"G", 504, 371, 20, 20, numFmt.Get(), mutedBrush.Get());
-        drawEditFrame(874, 371, 48, 20);
-        drawText(L"B", 504, 403, 20, 20, numFmt.Get(), mutedBrush.Get());
-        drawEditFrame(874, 403, 48, 20);
+        // Card 4 static labels
+        if (!IsPanelCollapsed(4)) {
+            float c4X = card4_.left + kInPad;
+            float c4W = (card4_.right - card4_.left) - 2.0f * kInPad;
+            float c4Top = card4_.top;
+            float rgbEditX = c4X + c4W - 50.0f;
 
-        drawText(L"背景不透明度", 500, 434, 160, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(static_cast<int>(box->bgAlpha * 100.0 + 0.5)) + L"%", 820, 434, 104, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawSegTrack(c4X - 2.0f, c4Top + 42.0f, c4W + 4.0f, 30.0f);
+            drawText(L"HEX 色值:", c4X, c4Top + 80.0f, 80.0f, 28.0f, labelFmt.Get(), textBrush.Get());
+            drawEditFrame(c4X + 86.0f, c4Top + 84.0f, 90.0f, 20.0f);
 
-        drawText(L"盒子宽度", 500, 538, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(box->width) + L" dp", 624, 538, 78, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(L"R", c4X + 4.0f, c4Top + 122.0f, 20.0f, 20.0f, numFmt.Get(), mutedBrush.Get());
+            drawEditFrame(rgbEditX, c4Top + 122.0f, 46.0f, 20.0f);
+            drawText(L"G", c4X + 4.0f, c4Top + 154.0f, 20.0f, 20.0f, numFmt.Get(), mutedBrush.Get());
+            drawEditFrame(rgbEditX, c4Top + 154.0f, 46.0f, 20.0f);
+            drawText(L"B", c4X + 4.0f, c4Top + 186.0f, 20.0f, 20.0f, numFmt.Get(), mutedBrush.Get());
+            drawEditFrame(rgbEditX, c4Top + 186.0f, 46.0f, 20.0f);
 
-        drawText(L"盒子高度", 722, 538, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(box->height) + L" dp", 846, 538, 78, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(L"背景不透明度", c4X, c4Top + 216.0f, 160.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(static_cast<int>(box->bgAlpha * 100.0 + 0.5)) + L"%",
+                     c4X + c4W - 104.0f, c4Top + 216.0f, 104.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
 
-        wchar_t bwBuf[32]{};
-        swprintf_s(bwBuf, L"%.1f dp", box->borderWidth);
-        drawText(L"外边框粗细", 500, 590, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(bwBuf, 624, 590, 78, 20, numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        // Card 5 static labels
+        if (!IsPanelCollapsed(5)) {
+            float c5X = card5_.left + kInPad;
+            float c5W = (card5_.right - card5_.left) - 2.0f * kInPad;
+            float c5Top = card5_.top;
+            float subW = (c5W - 16.0f) * 0.5f;
+            float col2X = c5X + subW + 16.0f;
 
-        drawText(L"格框透明度", 722, 590, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5)) + L"%", 846, 590, 78, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(L"盒子宽度", c5X, c5Top + 46.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(box->width) + L" dp", c5X + subW - 70.0f, c5Top + 46.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-        drawText(L"卡片圆角", 500, 642, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(box->borderRadius) + L" dp", 624, 642, 78, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(L"盒子高度", col2X, c5Top + 46.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(box->height) + L" dp", col2X + subW - 70.0f, c5Top + 46.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-        drawText(L"指示圆点直径", 722, 642, 120, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(box->dotSize) + L" dp", 846, 642, 78, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            wchar_t bwBuf[32]{};
+            swprintf_s(bwBuf, L"%.1f dp", box->borderWidth);
+            drawText(L"外边框粗细", c5X, c5Top + 98.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(bwBuf, c5X + subW - 70.0f, c5Top + 98.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
 
-        drawText(L"内部图标圆角", 500, 694, 160, 20, labelFmt.Get(), textBrush.Get());
-        drawText(std::to_wstring(box->iconRadius) + L" dp", 820, 694, 104, 20,
-                 numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+            drawText(L"格框透明度", col2X, c5Top + 98.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(static_cast<int>(box->gridBorderAlpha * 100.0 + 0.5)) + L"%",
+                     col2X + subW - 70.0f, c5Top + 98.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+            drawText(L"卡片圆角", c5X, c5Top + 150.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(box->borderRadius) + L" dp", c5X + subW - 70.0f, c5Top + 150.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+            drawText(L"指示圆点直径", col2X, c5Top + 150.0f, subW - 68.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(box->dotSize) + L" dp", col2X + subW - 70.0f, c5Top + 150.0f, 70.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+
+            drawText(L"内部图标圆角", c5X, c5Top + 200.0f, 160.0f, 20.0f, labelFmt.Get(), textBrush.Get());
+            drawText(std::to_wstring(box->iconRadius) + L" dp", c5X + c5W - 104.0f, c5Top + 200.0f, 104.0f, 20.0f,
+                     numFmt.Get(), valueBrush.Get(), DWRITE_TEXT_ALIGNMENT_TRAILING);
+        }
     }
 
     // Draw all interactive widgets
@@ -766,7 +1087,6 @@ void SettingsDialog::Render() {
                 D2D1_ROUNDED_RECT activeTrack = D2D1::RoundedRect(D2D1::RectF(left, cy - 2.5f, thumbX, cy + 2.5f), 2.5f, 2.5f);
                 renderTarget_->FillRoundedRectangle(activeTrack, fillBr.Get());
 
-                // 14dp diameter thumb (7dp radius, 8dp on hover/drag)
                 float thumbR = (hovered || draggingSliderId_ == w.id) ? 8.0f : 7.0f;
                 renderTarget_->FillEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), whiteBrush.Get());
                 renderTarget_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(thumbX, cy), thumbR, thumbR), fillBr.Get(), 1.8f);
@@ -800,6 +1120,66 @@ void SettingsDialog::Render() {
         }
     }
 
+    if (draggingPanel_ && pendingPanelId_ >= 1 && pendingPanelId_ <= 5) {
+        constexpr float kOuterPad = 16.0f;
+        constexpr float kColGap = 14.0f;
+        constexpr float kCardGap = 12.0f;
+        float colW = (clientW_dp_ - 2.0f * kOuterPad - kColGap) * 0.5f;
+        float targetX = (dragTargetCol_ == 0) ? kOuterPad : (kOuterPad + colW + kColGap);
+        const auto& colVec = (dragTargetCol_ == 0) ? cfg.global.panelLeftOrder : cfg.global.panelRightOrder;
+        auto getRect = [&](int pid) -> D2D1_RECT_F {
+            switch (pid) {
+                case 1: return card1_;
+                case 2: return card2_;
+                case 3: return card3_;
+                case 4: return card4_;
+                case 5: return card5_;
+                default: return D2D1_RECT_F{};
+            }
+        };
+
+        float lineY = kOuterPad - scrollY_dp_;
+        if (!colVec.empty()) {
+            if (dragTargetIndex_ <= 0) {
+                lineY = getRect(colVec.front()).top - 6.0f;
+            } else if (dragTargetIndex_ >= static_cast<int>(colVec.size())) {
+                lineY = getRect(colVec.back()).bottom + 6.0f;
+            } else {
+                lineY = getRect(colVec[dragTargetIndex_]).top - kCardGap * 0.5f;
+            }
+        }
+        renderTarget_->DrawLine(
+            D2D1::Point2F(targetX, lineY),
+            D2D1::Point2F(targetX + colW, lineY),
+            accentBrush.Get(), 3.0f);
+
+        // Floating ghost preview of dragged header
+        static const wchar_t* kTitles[6] = {
+            L"",
+            L"1. 交互、快捷键与动画",
+            L"2. 盒子管理、形态与材质",
+            L"3. 字体排版",
+            L"4. 独立色彩 (RGB / HEX)",
+            L"5. 边框、圆角与几何参数"
+        };
+        float pw = std::min(colW, 280.0f);
+        D2D1_ROUNDED_RECT previewRr = D2D1::RoundedRect(
+            D2D1::RectF(dragCurX_ - pw * 0.5f, dragCurY_ - 18.0f, dragCurX_ + pw * 0.5f, dragCurY_ + 20.0f),
+            10.0f, 10.0f);
+        ComPtr<ID2D1SolidColorBrush> ghostBg;
+        renderTarget_->CreateSolidColorBrush(D2D1::ColorF(0.14f, 0.22f, 0.36f, 0.85f), &ghostBg);
+        renderTarget_->FillRoundedRectangle(previewRr, ghostBg.Get());
+        renderTarget_->DrawRoundedRectangle(previewRr, accentBrush.Get(), 1.5f);
+        if (hdrFmt) {
+            hdrFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            hdrFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            renderTarget_->DrawTextW(kTitles[pendingPanelId_], static_cast<UINT32>(wcslen(kTitles[pendingPanelId_])),
+                                     hdrFmt.Get(),
+                                     D2D1::RectF(previewRr.rect.left + 14.0f, previewRr.rect.top, previewRr.rect.right - 14.0f, previewRr.rect.bottom),
+                                     whiteBrush.Get());
+        }
+    }
+
     HRESULT hr = renderTarget_->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
         ReleaseD2D();
@@ -816,6 +1196,90 @@ int SettingsDialog::HitTestWidget(float dpX, float dpY) const {
         }
     }
     return kW_None;
+}
+
+int SettingsDialog::HitTestPanelHeader(float dpX, float dpY) const {
+    const D2D1_RECT_F* rects[6] = {nullptr, &card1_, &card2_, &card3_, &card4_, &card5_};
+    for (int pid = 1; pid <= 5; ++pid) {
+        const D2D1_RECT_F& r = *rects[pid];
+        if (dpX >= r.left && dpX <= r.right &&
+            dpY >= r.top && dpY <= r.top + kPanelHeaderDp) {
+            return pid;
+        }
+    }
+    return 0;
+}
+
+void SettingsDialog::UpdateDragTarget(float dpX, float dpY) {
+    dragCurX_ = dpX;
+    dragCurY_ = dpY;
+    dragTargetCol_ = (dpX < clientW_dp_ * 0.5f) ? 0 : 1;
+
+    AppConfig cfg = configManager_.GetConfigCopy();
+    const auto& colVec = (dragTargetCol_ == 0) ? cfg.global.panelLeftOrder : cfg.global.panelRightOrder;
+    const D2D1_RECT_F* rects[6] = {nullptr, &card1_, &card2_, &card3_, &card4_, &card5_};
+
+    int insertIdx = static_cast<int>(colVec.size());
+    for (int i = 0; i < static_cast<int>(colVec.size()); ++i) {
+        int pid = colVec[i];
+        const D2D1_RECT_F& r = *rects[pid];
+        float midY = (r.top + r.bottom) * 0.5f;
+        if (dpY < midY) {
+            insertIdx = i;
+            break;
+        }
+    }
+    dragTargetIndex_ = insertIdx;
+}
+
+void SettingsDialog::CommitPanelDrag(int panelId, int targetCol, int targetIndex) {
+    if (panelId < 1 || panelId > 5) return;
+    AppConfig cfg = configManager_.GetConfigCopy();
+    auto& left = cfg.global.panelLeftOrder;
+    auto& right = cfg.global.panelRightOrder;
+
+    // Adjust target index if moving downward within the same column
+    auto& targetVec = (targetCol == 0) ? left : right;
+    auto itOldInTarget = std::find(targetVec.begin(), targetVec.end(), panelId);
+    if (itOldInTarget != targetVec.end()) {
+        int oldIdx = static_cast<int>(std::distance(targetVec.begin(), itOldInTarget));
+        if (oldIdx < targetIndex) {
+            --targetIndex;
+        }
+    }
+
+    left.erase(std::remove(left.begin(), left.end(), panelId), left.end());
+    right.erase(std::remove(right.begin(), right.end(), panelId), right.end());
+
+    int clampedIdx = std::clamp(targetIndex, 0, static_cast<int>(targetVec.size()));
+    targetVec.insert(targetVec.begin() + clampedIdx, panelId);
+
+    configManager_.UpdateGlobalConfig(cfg.global);
+    if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+
+    RecalculateLayout(clientW_dp_, clientH_dp_);
+    LayoutEditControls();
+    RebuildWidgets();
+    Render();
+}
+
+void SettingsDialog::TogglePanelCollapse(int panelId) {
+    if (panelId < 1 || panelId > 5) return;
+    AppConfig cfg = configManager_.GetConfigCopy();
+    auto& col = cfg.global.panelCollapsedIds;
+    auto it = std::find(col.begin(), col.end(), panelId);
+    if (it != col.end()) {
+        col.erase(it);
+    } else {
+        col.push_back(panelId);
+    }
+    configManager_.UpdateGlobalConfig(cfg.global);
+    if (callbacks_.onGlobalChanged) callbacks_.onGlobalChanged(cfg.global, false);
+
+    RecalculateLayout(clientW_dp_, clientH_dp_);
+    LayoutEditControls();
+    RebuildWidgets();
+    Render();
 }
 
 void SettingsDialog::UpdateSliderValue(int widgetId, int newVal) {
@@ -851,7 +1315,10 @@ void SettingsDialog::UpdateSliderValue(int widgetId, int newVal) {
     }
 
     switch (widgetId) {
-        case kW_SldFontSize: box->fontSize = newVal; break;
+        case kW_SldFontSize:
+            if (fontTargetIndex_ == 1) box->itemFontSize = newVal;
+            else box->fontSize = newVal;
+            break;
         case kW_SldBgAlpha: box->bgAlpha = static_cast<double>(newVal) / 100.0; break;
         case kW_SldBoxWidth: box->width = newVal; break;
         case kW_SldBoxHeight: box->height = newVal; break;
@@ -882,12 +1349,48 @@ void SettingsDialog::ShowFontMenu(const D2D1_RECT_F& anchorDp) {
         AppConfig cfg = configManager_.GetConfigCopy();
         TileBoxConfig* box = GetSelectedBox(cfg);
         if (box != nullptr) {
-            box->fontFamily = PathUtils::WideToUtf8(sysFonts[cmd - 500]);
-            box->customFontFile.clear();
+            if (fontTargetIndex_ == 1) {
+                box->itemFontFamily = PathUtils::WideToUtf8(sysFonts[cmd - 500]);
+                box->itemCustomFontFile.clear();
+            } else {
+                box->fontFamily = PathUtils::WideToUtf8(sysFonts[cmd - 500]);
+                box->customFontFile.clear();
+            }
             configManager_.UpdateBoxConfig(*box);
             if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
             RebuildWidgets();
             Render();
+        }
+    }
+}
+
+void SettingsDialog::ShowHistoryMenu(const D2D1_RECT_F& anchorDp) {
+    auto snapshots = configManager_.ListHistorySnapshots();
+    UniqueMenu menu(::CreatePopupMenu());
+    if (!menu) return;
+
+    if (snapshots.empty()) {
+        ::AppendMenuW(menu.get(), MF_STRING | MF_GRAYED, 0, L"(暂无历史快照)");
+    } else {
+        for (size_t i = 0; i < snapshots.size(); ++i) {
+            ::AppendMenuW(menu.get(), MF_STRING, 700 + static_cast<UINT>(i), snapshots[i].displayLabel.c_str());
+        }
+    }
+
+    POINT pt{DpToPx(anchorDp.left), DpToPx(anchorDp.bottom)};
+    ::ClientToScreen(hwnd_, &pt);
+    UINT cmd = ::TrackPopupMenu(menu.get(), TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, hwnd_, nullptr);
+    if (cmd >= 700 && cmd < 700 + snapshots.size()) {
+        std::wstring err;
+        if (configManager_.ImportConfigFromFile(snapshots[cmd - 700].fullPath, err)) {
+            selectedBoxId_.clear();
+            if (callbacks_.onConfigReloaded) callbacks_.onConfigReloaded();
+            SyncEditsFromConfig();
+            RebuildWidgets();
+            Render();
+            ::MessageBoxW(hwnd_, L"已成功回滚到所选历史快照。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+        } else {
+            ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 恢复失败", MB_OK | MB_ICONWARNING);
         }
     }
 }
@@ -1021,6 +1524,137 @@ void SettingsDialog::OnWidgetClicked(const Widget& w) {
             }
             break;
 
+        case kW_ExpGrid:
+        case kW_ExpHoriz:
+        case kW_ExpVert:
+        case kW_ExpRadial:
+        case kW_ExpHoneycomb:
+            if (box != nullptr) {
+                box->expandLayout = (w.id == kW_ExpHoriz) ? "horizontal"
+                                  : (w.id == kW_ExpVert ? "vertical"
+                                  : (w.id == kW_ExpRadial ? "radial"
+                                  : (w.id == kW_ExpHoneycomb ? "honeycomb" : "grid")));
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_AlignStart:
+        case kW_AlignEnd:
+        case kW_AlignAuto:
+            if (box != nullptr) {
+                box->contentAlign = (w.id == kW_AlignEnd) ? "end"
+                                  : (w.id == kW_AlignAuto ? "auto" : "start");
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_CenterBox:
+            if (box != nullptr) {
+                const MonitorInfo* mon = MonitorManager::Instance().FindByDeviceId(box->monitorId);
+                if (!mon) {
+                    mon = MonitorManager::Instance().GetPrimaryMonitor();
+                }
+                if (mon) {
+                    const RECT& work = mon->workRectPx;
+                    int workW_dp = ::MulDiv(work.right - work.left, 96, static_cast<int>(mon->dpi));
+                    int workH_dp = ::MulDiv(work.bottom - work.top, 96, static_cast<int>(mon->dpi));
+                    int bw = std::clamp(box->width, 60, 600);
+                    int bh = std::clamp(box->height, 32, 450);
+                    box->monitorId = mon->monitorDeviceId;
+                    box->x = std::max(0, (workW_dp - bw) / 2);
+                    box->y = std::max(0, (workH_dp - bh) / 2);
+                    configManager_.UpdateBoxPlacement(box->id, box->monitorId, box->x, box->y);
+                    if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+                }
+            }
+            break;
+
+        case kW_DirAuto:
+        case kW_DirLeft:
+        case kW_DirRight:
+        case kW_DirUp:
+        case kW_DirDown:
+            if (box != nullptr) {
+                box->expandDirection = (w.id == kW_DirLeft) ? "left"
+                                     : (w.id == kW_DirRight ? "right"
+                                     : (w.id == kW_DirUp ? "up"
+                                     : (w.id == kW_DirDown ? "down" : "auto")));
+                configManager_.UpdateBoxConfig(*box);
+                if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
+            }
+            break;
+
+        case kW_SaveLayout:
+        case kW_SaveLayoutBackup:
+            if (callbacks_.onSaveLayoutNow) {
+                callbacks_.onSaveLayoutNow();
+            }
+            SyncEditsFromConfig();
+            ::MessageBoxW(hwnd_, L"当前布局与位置已保存。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+            break;
+
+        case kW_ExportConfig: {
+            if (callbacks_.onBeforeExport) {
+                callbacks_.onBeforeExport();
+            }
+            SYSTEMTIME st{};
+            ::GetLocalTime(&st);
+            wchar_t fileBuf[MAX_PATH]{};
+            swprintf_s(fileBuf, L"flex-tile-backup-%04u%02u%02u.json", st.wYear, st.wMonth, st.wDay);
+
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"JSON 配置文件 (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = ARRAYSIZE(fileBuf);
+            ofn.lpstrDefExt = L"json";
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (::GetSaveFileNameW(&ofn)) {
+                std::wstring err;
+                if (configManager_.ExportConfigToFile(fileBuf, err)) {
+                    ::MessageBoxW(hwnd_, L"配置已成功导出。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+                } else {
+                    ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 导出失败", MB_OK | MB_ICONWARNING);
+                }
+            }
+            break;
+        }
+
+        case kW_ImportConfig: {
+            wchar_t fileBuf[MAX_PATH]{};
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"JSON 配置文件 (*.json)\0*.json\0";
+            ofn.lpstrFile = fileBuf;
+            ofn.nMaxFile = ARRAYSIZE(fileBuf);
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+            if (::GetOpenFileNameW(&ofn)) {
+                std::wstring err;
+                if (configManager_.ImportConfigFromFile(fileBuf, err)) {
+                    selectedBoxId_.clear();
+                    if (callbacks_.onConfigReloaded) callbacks_.onConfigReloaded();
+                    SyncEditsFromConfig();
+                    ::MessageBoxW(hwnd_, L"配置导入成功并已实时生效。", L"flex-tile", MB_OK | MB_ICONINFORMATION);
+                } else {
+                    ::MessageBoxW(hwnd_, err.c_str(), L"flex-tile 导入被拒绝", MB_OK | MB_ICONWARNING);
+                }
+            }
+            break;
+        }
+
+        case kW_RestoreHistory:
+            ShowHistoryMenu(w.rect);
+            return;
+
+        case kW_FontTargetBox:
+        case kW_FontTargetItem:
+            fontTargetIndex_ = (w.id == kW_FontTargetItem) ? 1 : 0;
+            break;
+
         case kW_FontDropdown:
             ShowFontMenu(w.rect);
             return;
@@ -1040,7 +1674,8 @@ void SettingsDialog::OnWidgetClicked(const Widget& w) {
                 std::wstring err;
                 if (FontLoader::Instance().ImportFontFile(fileBuf, storedFilename, familyName, err)) {
                     if (box != nullptr) {
-                        box->customFontFile = storedFilename;
+                        if (fontTargetIndex_ == 1) box->itemCustomFontFile = storedFilename;
+                        else box->customFontFile = storedFilename;
                         configManager_.UpdateBoxConfig(*box);
                         if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
                     }
@@ -1054,7 +1689,9 @@ void SettingsDialog::OnWidgetClicked(const Widget& w) {
         case kW_Weight400:
         case kW_Weight700:
             if (box != nullptr) {
-                box->fontWeight = (w.id == kW_Weight700) ? 700 : 400;
+                int wVal = (w.id == kW_Weight700) ? 700 : 400;
+                if (fontTargetIndex_ == 1) box->itemFontWeight = wVal;
+                else box->fontWeight = wVal;
                 configManager_.UpdateBoxConfig(*box);
                 if (callbacks_.onBoxUpdated) callbacks_.onBoxUpdated(*box);
             }
@@ -1213,6 +1850,15 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ERASEBKGND:
             return 1;
 
+        case WM_GETMINMAXINFO: {
+            auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+            RECT adj{0, 0, DpToPx(kMinWinWidthDp), DpToPx(kMinWinHeightDp)};
+            ::AdjustWindowRectExForDpi(&adj, kDlgStyle, FALSE, WS_EX_APPWINDOW, dpi_);
+            mmi->ptMinTrackSize.x = adj.right - adj.left;
+            mmi->ptMinTrackSize.y = adj.bottom - adj.top;
+            return 0;
+        }
+
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             ::BeginPaint(hwnd_, &ps);
@@ -1221,13 +1867,18 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         }
 
-        case WM_SIZE:
+        case WM_SIZE: {
+            UINT wPx = std::max<UINT>(1, LOWORD(lParam));
+            UINT hPx = std::max<UINT>(1, HIWORD(lParam));
             if (renderTarget_) {
-                UINT w = std::max<UINT>(1, LOWORD(lParam));
-                UINT h = std::max<UINT>(1, HIWORD(lParam));
-                renderTarget_->Resize(D2D1::SizeU(w, h));
+                renderTarget_->Resize(D2D1::SizeU(wPx, hPx));
             }
+            RecalculateLayout(PxToDp(static_cast<int>(wPx)), PxToDp(static_cast<int>(hPx)));
+            LayoutEditControls();
+            RebuildWidgets();
+            Render();
             return 0;
+        }
 
         case WM_DPICHANGED: {
             dpi_ = HIWORD(wParam);
@@ -1239,7 +1890,11 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (renderTarget_) {
                 renderTarget_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
             }
+            RECT clientRc{};
+            ::GetClientRect(hwnd_, &clientRc);
+            RecalculateLayout(PxToDp(clientRc.right - clientRc.left), PxToDp(clientRc.bottom - clientRc.top));
             LayoutEditControls();
+            RebuildWidgets();
             Render();
             return 0;
         }
@@ -1249,6 +1904,19 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             ::SetTextColor(hdc, RGB(248, 250, 252));
             ::SetBkColor(hdc, RGB(11, 15, 22));
             return reinterpret_cast<LRESULT>(editBgBrush_);
+        }
+
+        case WM_MOUSEWHEEL: {
+            int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            float newScroll = std::clamp(scrollY_dp_ - (static_cast<float>(delta) / 120.0f) * 42.0f, 0.0f, maxScrollY_dp_);
+            if (std::abs(newScroll - scrollY_dp_) > 0.1f) {
+                scrollY_dp_ = newScroll;
+                RecalculateLayout(clientW_dp_, clientH_dp_);
+                LayoutEditControls();
+                RebuildWidgets();
+                Render();
+            }
+            return 0;
         }
 
         case WM_LBUTTONDOWN: {
@@ -1264,6 +1932,19 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                     float ratio = std::clamp((dpX - left) / std::max(1.0f, right - left), 0.0f, 1.0f);
                     int val = w.minVal + static_cast<int>(std::round(ratio * (w.maxVal - w.minVal)));
                     UpdateSliderValue(hitId, val);
+                    return 0;
+                }
+            }
+            if (hitId == kW_None) {
+                int panelId = HitTestPanelHeader(dpX, dpY);
+                if (panelId > 0) {
+                    pendingPanelId_ = panelId;
+                    draggingPanel_ = false;
+                    panelDragStartX_ = dpX;
+                    panelDragStartY_ = dpY;
+                    dragCurX_ = dpX;
+                    dragCurY_ = dpY;
+                    ::SetCapture(hwnd_);
                     return 0;
                 }
             }
@@ -1288,6 +1969,17 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 return 0;
             }
+            if (pendingPanelId_ > 0) {
+                if (!draggingPanel_ &&
+                    (std::abs(dpX - panelDragStartX_) >= 6.0f || std::abs(dpY - panelDragStartY_) >= 6.0f)) {
+                    draggingPanel_ = true;
+                }
+                if (draggingPanel_) {
+                    UpdateDragTarget(dpX, dpY);
+                    Render();
+                }
+                return 0;
+            }
             int newHover = HitTestWidget(dpX, dpY);
             if (newHover != hoveredWidgetId_) {
                 hoveredWidgetId_ = newHover;
@@ -1303,6 +1995,19 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 Render();
                 return 0;
             }
+            if (pendingPanelId_ > 0) {
+                int pid = pendingPanelId_;
+                bool wasDragging = draggingPanel_;
+                pendingPanelId_ = 0;
+                draggingPanel_ = false;
+                if (::GetCapture() == hwnd_) ::ReleaseCapture();
+                if (wasDragging) {
+                    CommitPanelDrag(pid, dragTargetCol_, dragTargetIndex_);
+                } else {
+                    TogglePanelCollapse(pid);
+                }
+                return 0;
+            }
             float dpX = PxToDp(GET_X_LPARAM(lParam));
             float dpY = PxToDp(GET_Y_LPARAM(lParam));
             int hitId = HitTestWidget(dpX, dpY);
@@ -1314,6 +2019,12 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+
+        case WM_CAPTURECHANGED:
+            draggingSliderId_ = kW_None;
+            pendingPanelId_ = 0;
+            draggingPanel_ = false;
+            return 0;
 
         case WM_COMMAND: {
             if (updatingControls_) return 0;
@@ -1376,7 +2087,7 @@ LRESULT SettingsDialog::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 ::DeleteObject(editBgBrush_);
                 editBgBrush_ = nullptr;
             }
-            Logger::Info(L"Polished Direct2D SettingsDialog destroyed and resources released");
+            Logger::Info(L"Responsive Direct2D SettingsDialog destroyed and resources released");
             if (callbacks_.onClosed) {
                 callbacks_.onClosed();
             }

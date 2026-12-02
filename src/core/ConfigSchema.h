@@ -14,13 +14,27 @@ struct TileItemConfig {
     std::string targetPath;
     std::string args;
     std::string workingDir;
+    bool hasHexPos = false;
+    int hexQ = 0;
+    int hexR = 0;
+};
+
+struct HexCoord {
+    int q = 0;
+    int r = 0;
+    bool operator==(const HexCoord& other) const {
+        return q == other.q && r == other.r;
+    }
 };
 
 struct TileBoxConfig {
     std::string id;
     std::string name;
-    std::string shape = "line";      // "line", "1x1", "2x1", "2x2"
-    std::string material = "glass";  // "glass", "solid", "ghost"
+    std::string shape = "line";         // "line", "1x1", "2x1", "2x2"
+    std::string expandLayout = "grid";  // "grid", "horizontal", "vertical", "radial", "honeycomb"
+    std::string expandDirection = "auto"; // "auto", "left", "right", "up", "down"
+    std::string contentAlign = "start"; // "start", "end", "auto"
+    std::string material = "glass";     // "glass", "solid", "ghost"
     std::string monitorId = "DISPLAY1";
     int x = 60;
     int y = 100;
@@ -39,8 +53,13 @@ struct TileBoxConfig {
     std::string fontFamily = "Segoe UI";
     std::string customFontFile;
     int fontSize = 13;
-    int fontWeight = 600;
+    int fontWeight = 700;
+    std::string itemFontFamily = "Segoe UI";
+    std::string itemCustomFontFile;
+    int itemFontSize = 12;
+    int itemFontWeight = 400;
     std::vector<TileItemConfig> items;
+    std::vector<HexCoord> decorativeHexes;
 };
 
 struct GlobalConfig {
@@ -51,10 +70,14 @@ struct GlobalConfig {
     std::string animEasing = "easeOut";  // "easeOut", "spring", "linear"
     int hoverDelayMs = 220;
     bool lockPosition = false;
+    std::vector<int> panelLeftOrder = {1, 2};
+    std::vector<int> panelRightOrder = {3, 4, 5};
+    std::vector<int> panelCollapsedIds;
 };
 
 struct AppConfig {
     int schemaVersion = 1;
+    std::string buildTag;
     GlobalConfig global;
     std::vector<TileBoxConfig> boxes;
 };

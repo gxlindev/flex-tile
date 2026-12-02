@@ -5,6 +5,9 @@
 
 #include <shlobj.h>
 
+#include <algorithm>
+#include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -14,8 +17,9 @@ namespace {
 
 bool EnsureDirectoryExists(const std::wstring& dir) {
     if (dir.empty()) return false;
-    int res = ::SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    return res == ERROR_SUCCESS || res == ERROR_ALREADY_EXISTS || res == ERROR_FILE_EXISTS;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(dir), ec);
+    return !ec && std::filesystem::is_directory(std::filesystem::path(dir), ec);
 }
 
 bool FileExistsNoReparse(const std::wstring& path) {
@@ -27,6 +31,27 @@ bool FileExistsNoReparse(const std::wstring& path) {
         return false;
     }
     return true;
+}
+
+std::wstring GetDesktopDirectory() {
+    PWSTR raw = nullptr;
+    if (SUCCEEDED(::SHGetKnownFolderPath(FOLDERID_Desktop, 0, nullptr, &raw)) && raw != nullptr) {
+        std::wstring res(raw);
+        ::CoTaskMemFree(raw);
+        return res;
+    }
+    return {};
+}
+
+bool SameDirectoryOrdinal(const std::wstring& a, const std::wstring& b) {
+    if (a.empty() || b.empty()) return false;
+    std::wstring na = PathUtils::EnsureTrailingSlash(a);
+    std::wstring nb = PathUtils::EnsureTrailingSlash(b);
+    return ::CompareStringOrdinal(na.c_str(), -1, nb.c_str(), -1, TRUE) == CSTR_EQUAL;
+}
+
+std::string CurrentBuildTag() {
+    return std::string(__DATE__) + " " + std::string(__TIME__);
 }
 
 } // namespace
@@ -61,24 +86,27 @@ bool ConfigManager::ProbeWriteAccess(const std::wstring& dir) {
 
 bool ConfigManager::Initialize(ConfigLoadStatus& outStatus) {
     std::wstring exeDir = PathUtils::GetExecutableDirectory();
-    std::wstring portableDataDir = PathUtils::JoinPath(exeDir, L"data");
+    std::wstring desktopDir = GetDesktopDirectory();
+    bool onDesktop = SameDirectoryOrdinal(exeDir, desktopDir);
 
-    if (ProbeWriteAccess(portableDataDir)) {
-        dataDir_ = portableDataDir;
+    if (!exeDir.empty() && !onDesktop && ProbeWriteAccess(PathUtils::JoinPath(exeDir, L"data"))) {
+        dataDir_ = PathUtils::JoinPath(exeDir, L"data");
         usedFallbackDir_ = false;
         Logger::Initialize(dataDir_);
-        Logger::Info(L"Using portable data directory: " + dataDir_);
+        Logger::Info(L"Using executable-sibling data directory: " + dataDir_);
     } else {
         std::wstring localAppData = PathUtils::GetLocalAppDataDirectory();
-        std::wstring fallbackDir = PathUtils::JoinPath(
+        std::wstring unifiedDir = PathUtils::JoinPath(
             PathUtils::JoinPath(localAppData, L"flex-tile"), L"data");
-        if (!ProbeWriteAccess(fallbackDir)) {
+        if (!ProbeWriteAccess(unifiedDir)) {
             return false;
         }
-        dataDir_ = fallbackDir;
+        dataDir_ = unifiedDir;
         usedFallbackDir_ = true;
         Logger::Initialize(dataDir_);
-        Logger::Info(L"Portable data directory not writable; fell back to: " + dataDir_);
+        Logger::Info(onDesktop
+                         ? (L"Executable is on Desktop; using LocalAppData directory: " + dataDir_)
+                         : (L"Executable directory not writable; fallback to LocalAppData directory: " + dataDir_));
     }
 
     // Clean up any leftover .tmp file from a previous crash
@@ -92,55 +120,79 @@ bool ConfigManager::Initialize(ConfigLoadStatus& outStatus) {
     std::wstring bakPath = PathUtils::JoinPath(dataDir_, L"config.json.bak");
     std::wstring corruptPath = PathUtils::JoinPath(dataDir_, L"config.json.corrupt");
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!FileExistsNoReparse(configPath)) {
-        config_ = ConfigSchema::CreateDefault();
-        if (!WriteConfigAtomicLocked(config_)) {
-            Logger::Error(L"Failed to create initial default config.json");
-        } else {
-            Logger::Info(L"Created initial default config.json");
-        }
-        outStatus = ConfigLoadStatus::CreatedDefault;
-        return true;
-    }
-
-    std::string parseError;
-    if (ValidateJsonFile(configPath, config_, parseError)) {
-        Logger::Info(L"Loaded existing config.json successfully");
-        outStatus = ConfigLoadStatus::LoadedExisting;
-        return true;
-    }
-
-    Logger::Error(L"config.json is corrupt or invalid: " + PathUtils::Utf8ToWide(parseError));
-    if (!::MoveFileExW(configPath.c_str(), corruptPath.c_str(),
-                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        Logger::Error(L"Failed to rename corrupt config.json, err=" + std::to_wstring(::GetLastError()));
-    } else {
-        Logger::Info(L"Renamed corrupt config.json to config.json.corrupt");
-    }
-
-    if (FileExistsNoReparse(bakPath)) {
-        std::string bakError;
-        AppConfig bakConfig;
-        if (ValidateJsonFile(bakPath, bakConfig, bakError)) {
-            config_ = std::move(bakConfig);
-            if (WriteConfigAtomicLocked(config_)) {
-                Logger::Warning(L"Recovered config.json from config.json.bak");
+    try {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!FileExistsNoReparse(configPath)) {
+            if (TryMigrateLegacyConfigLocked(configPath)) {
+                outStatus = ConfigLoadStatus::LoadedExisting;
+                return true;
             }
-            outStatus = ConfigLoadStatus::RestoredFromBackup;
+            config_ = ConfigSchema::CreateDefault();
+            config_.buildTag = CurrentBuildTag();
+            if (!WriteConfigAtomicLocked(config_)) {
+                Logger::Error(L"Failed to create initial default config.json");
+            } else {
+                Logger::Info(L"Created initial default config.json");
+            }
+            outStatus = ConfigLoadStatus::CreatedDefault;
             return true;
         }
-        Logger::Error(L"config.json.bak is also invalid: " + PathUtils::Utf8ToWide(bakError));
-    }
 
-    config_ = ConfigSchema::CreateDefault();
-    WriteConfigAtomicLocked(config_);
-    Logger::Info(L"Generated default config.json after recovery failure");
-    outStatus = ConfigLoadStatus::RecoveredWithDefault;
-    return true;
+        std::string parseError;
+        if (ValidateJsonFile(configPath, config_, parseError)) {
+            Logger::Info(L"Loaded existing config.json successfully");
+            std::string curTag = CurrentBuildTag();
+            if (config_.buildTag != curTag) {
+                Logger::Info(L"Detected flex-tile binary update; saving pre-update protection snapshot");
+                SaveHistorySnapshotLocked(L"config_before_update");
+                config_.buildTag = curTag;
+                WriteConfigAtomicLocked(config_);
+            }
+            outStatus = ConfigLoadStatus::LoadedExisting;
+            return true;
+        }
+
+        Logger::Error(L"config.json is corrupt or invalid: " + PathUtils::Utf8ToWide(parseError));
+        if (!::MoveFileExW(configPath.c_str(), corruptPath.c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            Logger::Error(L"Failed to rename corrupt config.json, err=" + std::to_wstring(::GetLastError()));
+        } else {
+            Logger::Info(L"Renamed corrupt config.json to config.json.corrupt");
+        }
+
+        if (FileExistsNoReparse(bakPath)) {
+            std::string bakError;
+            AppConfig bakConfig;
+            if (ValidateJsonFile(bakPath, bakConfig, bakError)) {
+                config_ = std::move(bakConfig);
+                if (WriteConfigAtomicLocked(config_)) {
+                    Logger::Warning(L"Recovered config.json from config.json.bak");
+                }
+                outStatus = ConfigLoadStatus::RestoredFromBackup;
+                return true;
+            }
+            Logger::Error(L"config.json.bak is also invalid: " + PathUtils::Utf8ToWide(bakError));
+        }
+
+        config_ = ConfigSchema::CreateDefault();
+        WriteConfigAtomicLocked(config_);
+        Logger::Info(L"Generated default config.json after recovery failure");
+        outStatus = ConfigLoadStatus::RecoveredWithDefault;
+        return true;
+    } catch (const std::exception& ex) {
+        Logger::Error(L"Exception during ConfigManager::Initialize: " + PathUtils::Utf8ToWide(ex.what()));
+        config_ = ConfigSchema::CreateDefault();
+        outStatus = ConfigLoadStatus::RecoveredWithDefault;
+        return true;
+    } catch (...) {
+        Logger::Error(L"Unknown exception during ConfigManager::Initialize");
+        config_ = ConfigSchema::CreateDefault();
+        outStatus = ConfigLoadStatus::RecoveredWithDefault;
+        return true;
+    }
 }
 
-bool ConfigManager::ReadFileUtf8(const std::wstring& path, std::string& outContent) {
+bool ConfigManager::ReadFileUtf8(const std::wstring& path, std::string& outContent) const {
     outContent.clear();
     if (PathUtils::IsReparsePoint(path)) {
         return false;
@@ -177,7 +229,7 @@ bool ConfigManager::ReadFileUtf8(const std::wstring& path, std::string& outConte
     return true;
 }
 
-bool ConfigManager::ValidateJsonFile(const std::wstring& path, AppConfig& outConfig, std::string& outError) {
+bool ConfigManager::ValidateJsonFile(const std::wstring& path, AppConfig& outConfig, std::string& outError) const {
     std::string content;
     if (!ReadFileUtf8(path, content)) {
         outError = "Failed to read file";
@@ -192,7 +244,161 @@ bool ConfigManager::ValidateJsonFile(const std::wstring& path, AppConfig& outCon
     }
 }
 
+void ConfigManager::SaveHistorySnapshotLocked(const wchar_t* prefix) {
+    std::wstring configPath = PathUtils::JoinPath(dataDir_, L"config.json");
+    if (!FileExistsNoReparse(configPath) || PathUtils::IsReparsePoint(configPath)) {
+        return;
+    }
+
+    std::wstring historyDir = PathUtils::JoinPath(dataDir_, L"history");
+    if (!EnsureDirectoryExists(historyDir) || PathUtils::IsReparsePoint(historyDir)) {
+        return;
+    }
+
+    SYSTEMTIME st{};
+    ::GetLocalTime(&st);
+    wchar_t nameBuf[96]{};
+    swprintf_s(nameBuf, L"%s_%04u%02u%02u_%02u%02u%02u.json",
+               prefix ? prefix : L"config",
+               st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+
+    std::wstring snapPath = PathUtils::JoinPath(historyDir, nameBuf);
+    if (!::CopyFileW(configPath.c_str(), snapPath.c_str(), FALSE)) {
+        Logger::Warning(L"Failed to write history snapshot, err=" + std::to_wstring(::GetLastError()));
+        return;
+    }
+
+    PruneOldSnapshotsLocked(historyDir);
+}
+
+bool ConfigManager::TryMigrateLegacyConfigLocked(const std::wstring& /*destConfigPath*/) {
+    std::vector<std::wstring> candidateDataDirs;
+    std::wstring desktopDir = GetDesktopDirectory();
+    if (!desktopDir.empty()) {
+        candidateDataDirs.push_back(PathUtils::JoinPath(desktopDir, L"data"));
+    }
+    std::wstring exeDir = PathUtils::GetExecutableDirectory();
+    if (!exeDir.empty()) {
+        candidateDataDirs.push_back(PathUtils::JoinPath(exeDir, L"data"));
+    }
+    candidateDataDirs.push_back(L"D:\\Programa\\flex-tile\\data");
+
+    struct CandidateFile {
+        std::wstring jsonPath;
+        std::wstring sourceDataDir;
+        ULONGLONG writeTime = 0;
+    };
+    std::vector<CandidateFile> candidates;
+
+    auto pushIfExists = [&](const std::wstring& path, const std::wstring& srcDataDir) {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (::GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fad) &&
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            ULONGLONG wt = (static_cast<ULONGLONG>(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                           fad.ftLastWriteTime.dwLowDateTime;
+            candidates.push_back(CandidateFile{path, srcDataDir, wt});
+        }
+    };
+
+    for (const auto& dir : candidateDataDirs) {
+        if (SameDirectoryOrdinal(dir, dataDir_)) continue;
+        pushIfExists(PathUtils::JoinPath(dir, L"config.json"), dir);
+        std::wstring histDir = PathUtils::JoinPath(dir, L"history");
+        WIN32_FIND_DATAW fd{};
+        HANDLE hFind = ::FindFirstFileW(PathUtils::JoinPath(histDir, L"config_*.json").c_str(), &fd);
+        if (hFind != INVALID_HANDLE_VALUE) {
+            do {
+                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    pushIfExists(PathUtils::JoinPath(histDir, fd.cFileName), dir);
+                }
+            } while (::FindNextFileW(hFind, &fd));
+            ::FindClose(hFind);
+        }
+    }
+
+    std::sort(candidates.begin(), candidates.end(), [](const CandidateFile& a, const CandidateFile& b) {
+        return a.writeTime > b.writeTime;
+    });
+
+    for (const auto& cand : candidates) {
+        AppConfig loaded;
+        std::string err;
+        if (ValidateJsonFile(cand.jsonPath, loaded, err) && !loaded.boxes.empty()) {
+            config_ = std::move(loaded);
+            config_.buildTag = CurrentBuildTag();
+            if (WriteConfigAtomicLocked(config_)) {
+                Logger::Info(L"Migrated legacy config from: " + cand.jsonPath);
+                // Also migrate custom fonts from source dataDir/fonts/
+                std::wstring srcFonts = PathUtils::JoinPath(cand.sourceDataDir, L"fonts");
+                std::wstring dstFonts = PathUtils::JoinPath(dataDir_, L"fonts");
+                WIN32_FIND_DATAW ffd{};
+                HANDLE hf = ::FindFirstFileW(PathUtils::JoinPath(srcFonts, L"*.*").c_str(), &ffd);
+                if (hf != INVALID_HANDLE_VALUE) {
+                    EnsureDirectoryExists(dstFonts);
+                    do {
+                        if ((ffd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                            ::CopyFileW(PathUtils::JoinPath(srcFonts, ffd.cFileName).c_str(),
+                                        PathUtils::JoinPath(dstFonts, ffd.cFileName).c_str(), FALSE);
+                        }
+                    } while (::FindNextFileW(hf, &ffd));
+                    ::FindClose(hf);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void ConfigManager::PruneOldSnapshotsLocked(const std::wstring& historyDir) {
+    constexpr size_t kMaxSnapshots = 15;
+    std::wstring canonicalHistory;
+    if (!PathUtils::ResolveFinalPath(historyDir, canonicalHistory)) {
+        return;
+    }
+    canonicalHistory = PathUtils::EnsureTrailingSlash(canonicalHistory);
+
+    std::vector<std::wstring> names;
+    std::wstring pattern = PathUtils::JoinPath(historyDir, L"config_*.json");
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            names.emplace_back(fd.cFileName);
+        }
+    } while (::FindNextFileW(hFind, &fd));
+    ::FindClose(hFind);
+
+    if (names.size() <= kMaxSnapshots) {
+        return;
+    }
+
+    // Sort descending by timestamp filename so newest 15 are kept
+    std::sort(names.begin(), names.end(), std::greater<std::wstring>());
+    for (size_t i = kMaxSnapshots; i < names.size(); ++i) {
+        std::wstring candidate = PathUtils::JoinPath(historyDir, names[i]);
+        if (PathUtils::IsReparsePoint(candidate)) {
+            continue;
+        }
+        std::wstring resolved;
+        if (PathUtils::ResolveFinalPath(candidate, resolved) &&
+            PathUtils::IsPathInsideDataDir(canonicalHistory, resolved, true)) {
+            ::DeleteFileW(resolved.c_str());
+        }
+    }
+}
+
 bool ConfigManager::WriteConfigAtomicLocked(const AppConfig& cfg) {
+    if (!EnsureDirectoryExists(dataDir_)) {
+        Logger::Error(L"Atomic write: failed to ensure data directory exists: " + dataDir_);
+        return false;
+    }
+
     std::wstring tmpPath = PathUtils::JoinPath(dataDir_, L"config.json.tmp");
     std::wstring configPath = PathUtils::JoinPath(dataDir_, L"config.json");
     std::wstring bakPath = PathUtils::JoinPath(dataDir_, L"config.json.bak");
@@ -254,6 +460,9 @@ bool ConfigManager::WriteConfigAtomicLocked(const AppConfig& cfg) {
     }
 
     if (FileExistsNoReparse(configPath)) {
+        // Save rolling history snapshot of the previous config.json before replacing
+        SaveHistorySnapshotLocked();
+
         // Branch A: target config.json exists -> ReplaceFileW with .bak
         if (!::ReplaceFileW(
                 configPath.c_str(),
@@ -358,6 +567,10 @@ void ConfigManager::ApplyStyleToAllBoxes(const TileBoxConfig& sourceStyle) {
             box.customFontFile = sourceStyle.customFontFile;
             box.fontSize = sourceStyle.fontSize;
             box.fontWeight = sourceStyle.fontWeight;
+            box.itemFontFamily = sourceStyle.itemFontFamily;
+            box.itemCustomFontFile = sourceStyle.itemCustomFontFile;
+            box.itemFontSize = sourceStyle.itemFontSize;
+            box.itemFontWeight = sourceStyle.itemFontWeight;
         }
         dirty_ = true;
     }
@@ -393,7 +606,7 @@ void ConfigManager::UpdateBoxPlacement(const std::string& boxId, const std::stri
             }
         }
     }
-    RequestSave();
+    SaveNow();
 }
 
 void ConfigManager::UpdateBoxSize(const std::string& boxId, int width, int height) {
@@ -546,7 +759,137 @@ bool ConfigManager::FlushPendingSave() {
 
 bool ConfigManager::SaveNow() {
     std::lock_guard<std::mutex> lock(mutex_);
-    return WriteConfigAtomicLocked(config_);
+    bool ok = WriteConfigAtomicLocked(config_);
+    if (ok) {
+        dirty_ = false;
+    }
+    return ok;
+}
+
+bool ConfigManager::SyncLiveBoxesAndSave(const std::vector<TileBoxConfig>& liveBoxes, bool createSnapshot) {
+    if (debounceHwnd_ != nullptr && debounceTimerId_ != 0) {
+        ::KillTimer(debounceHwnd_, debounceTimerId_);
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& live : liveBoxes) {
+        for (auto& box : config_.boxes) {
+            if (box.id == live.id) {
+                box = live;
+                break;
+            }
+        }
+    }
+    bool ok = WriteConfigAtomicLocked(config_);
+    if (ok) {
+        dirty_ = false;
+        if (createSnapshot) {
+            SaveHistorySnapshotLocked(L"layout_manual");
+        }
+    }
+    return ok;
+}
+
+bool ConfigManager::ExportConfigToFile(const std::wstring& destPath, std::wstring& outError) const {
+    outError.clear();
+    AppConfig cfg = GetConfigCopy();
+    std::string payload = ConfigSchema::ToJson(cfg).dump(2) + "\n";
+
+    UniqueHandle file(::CreateFileW(
+        destPath.c_str(),
+        GENERIC_WRITE,
+        0,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr));
+    if (!file.isValid()) {
+        outError = L"无法创建导出文件，错误码：" + std::to_wstring(::GetLastError());
+        return false;
+    }
+
+    size_t total = 0;
+    while (total < payload.size()) {
+        DWORD written = 0;
+        DWORD req = static_cast<DWORD>(payload.size() - total);
+        if (!::WriteFile(file.get(), payload.data() + total, req, &written, nullptr)) {
+            outError = L"写入导出文件失败，错误码：" + std::to_wstring(::GetLastError());
+            return false;
+        }
+        total += written;
+    }
+    ::FlushFileBuffers(file.get());
+    Logger::Info(L"Exported config to: " + destPath);
+    return true;
+}
+
+bool ConfigManager::ImportConfigFromFile(const std::wstring& srcPath, std::wstring& outError) {
+    outError.clear();
+    AppConfig imported;
+    std::string parseErr;
+    if (!ValidateJsonFile(srcPath, imported, parseErr)) {
+        outError = L"配置文件格式无效或校验失败：\n" + PathUtils::Utf8ToWide(parseErr);
+        Logger::Warning(L"ImportConfigFromFile rejected invalid file: " + srcPath);
+        return false;
+    }
+
+    if (imported.boxes.empty()) {
+        outError = L"导入的配置文件中没有包含任何磁贴盒子。";
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    config_ = std::move(imported);
+    dirty_ = false;
+    if (!WriteConfigAtomicLocked(config_)) {
+        outError = L"写入新配置失败，请检查数据目录权限。";
+        return false;
+    }
+    Logger::Info(L"Imported config successfully from: " + srcPath);
+    return true;
+}
+
+std::vector<HistorySnapshotInfo> ConfigManager::ListHistorySnapshots() const {
+    std::vector<HistorySnapshotInfo> result;
+    std::wstring historyDir = PathUtils::JoinPath(dataDir_, L"history");
+    std::wstring pattern = PathUtils::JoinPath(historyDir, L"config_*.json");
+
+    WIN32_FIND_DATAW fd{};
+    HANDLE hFind = ::FindFirstFileW(pattern.c_str(), &fd);
+    if (hFind == INVALID_HANDLE_VALUE) {
+        return result;
+    }
+
+    std::vector<std::wstring> names;
+    do {
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+            names.emplace_back(fd.cFileName);
+        }
+    } while (::FindNextFileW(hFind, &fd));
+    ::FindClose(hFind);
+
+    std::sort(names.begin(), names.end(), std::greater<std::wstring>());
+
+    for (const auto& name : names) {
+        HistorySnapshotInfo info;
+        info.filename = name;
+        info.fullPath = PathUtils::JoinPath(historyDir, name);
+
+        std::wstring tsLabel = name;
+        if (name.size() >= 27 && name.rfind(L"config_", 0) == 0) {
+            // config_YYYYMMDD_HHMMSS.json -> YYYY-MM-DD HH:MM:SS
+            tsLabel = name.substr(7, 4) + L"-" + name.substr(11, 2) + L"-" + name.substr(13, 2) +
+                      L" " + name.substr(16, 2) + L":" + name.substr(18, 2) + L":" + name.substr(20, 2);
+        }
+
+        AppConfig parsed;
+        std::string err;
+        if (ValidateJsonFile(info.fullPath, parsed, err)) {
+            info.displayLabel = tsLabel + L" (" + std::to_wstring(parsed.boxes.size()) + L" 个盒子)";
+            result.push_back(std::move(info));
+        }
+    }
+    return result;
 }
 
 } // namespace flextile

@@ -52,6 +52,8 @@ private:
     void OpenSettingsDialog(const std::string& selectBoxId = "");
     void CreateNewBoxFromMenu();
     void RemoveBoxFromMenu(const std::string& boxId);
+    void SyncLiveTileStatesToConfig(bool saveAndSnapshot);
+    void SaveCurrentLayoutNow();
 
     HINSTANCE hInstance_ = nullptr;
     ConfigManager& configManager_;
