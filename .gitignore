@@ -1,6 +1,23 @@
+# Build & IDE caches
 build/
+.vs/
+out/
+*.user
+*.suo
+*.pdb
+*.obj
+*.exe
+
+# Personal runtime data & logs
+data/
+**/data/
 *.log
 *.log.1
 *.tmp
 *.bak
 *.corrupt
+*backup*.json
+
+# Release distribution artifacts
+release_dist/
+flex-tile-*.zip
