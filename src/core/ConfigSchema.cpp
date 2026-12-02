@@ -54,7 +54,7 @@ AppConfig ConfigSchema::CreateDefault() {
     cfg.global.hotkey = "Ctrl+Alt+T";
     cfg.global.triggerMode = "click";
     cfg.global.animDurationMs = 260;
-    cfg.global.animEasing = "easeOut";
+    cfg.global.animEasing = "ease-out";
     cfg.global.hoverDelayMs = 220;
     cfg.global.lockPosition = false;
 
@@ -187,10 +187,22 @@ bool ConfigSchema::FromJson(const nlohmann::json& j, AppConfig& outConfig, std::
                 cfg.global.hotkey = getStr(g, "hotkey", "Ctrl+Alt+T");
                 cfg.global.triggerMode = getStr(g, "triggerMode", "click");
                 cfg.global.animDurationMs = std::clamp(getInt(g, "animDurationMs", 260), 0, 2000);
-                cfg.global.animEasing = getStr(g, "animEasing", "easeOut");
+                std::string rawEase = getStr(g, "animEasing", "ease-out");
+                if (rawEase == "easeOut") rawEase = "ease-out";
+                else if (rawEase == "spring") rawEase = "out-back";
+                if (rawEase != "ease-out" && rawEase != "ease-in-out" && rawEase != "out-back" &&
+                    rawEase != "linear" && rawEase != "none") {
+                    rawEase = "ease-out";
+                }
+                cfg.global.animEasing = rawEase;
                 cfg.global.hoverDelayMs = std::clamp(getInt(g, "hoverDelayMs", 220), 0, 2000);
                 cfg.global.lockPosition = getBool(g, "lockPosition", false);
                 cfg.global.advancedSettingsMode = getBool(g, "advancedSettingsMode", false);
+                std::string lang = getStr(g, "language", "zh-CN");
+                if (lang != "zh-CN" && lang != "en-US" && lang != "es-ES") {
+                    lang = "zh-CN";
+                }
+                cfg.global.language = lang;
 
                 std::vector<int> leftOrd;
                 std::vector<int> rightOrd;
@@ -370,6 +382,7 @@ nlohmann::json ConfigSchema::ToJson(const AppConfig& config) {
     g["hoverDelayMs"] = config.global.hoverDelayMs;
     g["lockPosition"] = config.global.lockPosition;
     g["advancedSettingsMode"] = config.global.advancedSettingsMode;
+    g["language"] = config.global.language;
 
     nlohmann::json leftArr = nlohmann::json::array();
     for (int id : config.global.panelLeftOrder) leftArr.push_back(id);

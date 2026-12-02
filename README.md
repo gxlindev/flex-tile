@@ -8,12 +8,15 @@
 
 ## 核心特性
 
-- **4 种收起形态 × 3 种视觉材质**：支持 `line`（细长横线）、`1x1`（迷你方盒）、`2x1`（横向快捷双格）与 `2x2`（标准方盒），搭配 `glass`（磨砂半透明）、`ghost`（极简线框）、`solid`（纯色卡片）。
+- **4 种收起形态 × 3 种视觉材质 × 5 种展开布局**：
+  - 收起形态支持 `line`（细长横线）、`1x1`（迷你方盒）、`2x1`（横向快捷双格）与 `2x2`（标准方盒），搭配 `glass`（磨砂半透明）、`ghost`（极简线框）、`solid`（纯色卡片）。
+  - 展开布局支持 `grid`（多列网格）、`horizontal`（横向队列）、`vertical`（纵向列表）、`radial`（动态双环轮盘 + 悬停 1.18× 弹出避让）与 `honeycomb`（稀疏坐标锁定蜂窝阵列，支持装饰空六边形、就近锚定展开与 2 圈幽灵吸附拖拽）。
 - **纯 OLE 拖放纳管与非激活交互**：直接从资源管理器拖入文件、文件夹、`.exe` 或 `.lnk` 快捷方式（单次上限 200 项，自动路径规范化与去重）；收起态 `MA_NOACTIVATE` 绝不抢占前台应用/游戏焦点。
-- **自由缩放与 8dp 磁吸对齐**：支持拖动磁贴右边缘/下边缘/右下角自由拉伸高宽，移动时自动吸附工作区边缘及其他磁贴。
-- **按需创建的深色 Direct2D 设置面板**：平时不常驻内存，右键磁贴或点击托盘图标按需打开，关闭即 `DestroyWindow` 释放全部资源；支持四对象独立 RGB/HEX 调色、动画曲线及全几何参数实时调节。
-- **免安装外部字体导入**：通过 DirectWrite `IDWriteFactory5` 校验并离线加载 `.ttf` / `.otf` 字体至 `data/fonts/`，不污染系统字体库，缺失时平滑回退。
-- **绿色便携与原子写盘自愈**：优先使用同级 `data/` 目录（无写权限自动回退 `%LOCALAPPDATA%\flex-tile\data\`），500ms 防抖原子写盘并自动维护 `config.json.bak` 备份恢复。
+- **所见即所得内部排序与排版微调**：展开态支持 6dp 防误触阈值拖拽重排，在 `grid` / `horizontal` / `vertical` / `radial` 中绘制间隙插入线，在 `honeycomb` 中实现点对点精准移动、交换与空洞保留；支持 `contentAlign`（`start` / `end` / `auto`）与右键快速切换卡片左右排版。
+- **Blender 风格模块化设置面板（按需创建，关闭即销毁）**：平时不常驻内存，右键磁贴或点击托盘图标按需打开，关闭即 `DestroyWindow` 释放全部资源；支持 **精简模式 / 进阶模式** 切换、6 大模块面板折叠与跨列拖拽重排（`⋮⋮`），涵盖四对象独立调色、**类 CSS 盒模型**（四向 `padding`、`headerGap`、`headerOffsetX`、`itemGap`）、5 档中文缓动曲线（`渐慢刹车` / `两头柔和` / `微弹果冻` / `线性匀速` / `关闭动画`）与 3 档动画时长（`120ms` / `180ms` / `260ms`）。
+- **三语外置词典实时切换（`zh-CN` / `en-US` / `es-ES`）**：词典存放于 `data/lang/` 目录，启动仅加载当前选中语言，设置面板顶部一键切换中/英/西三语并立即重绘刷新，配合 DirectWrite 省略号裁剪防止长词溢出。
+- **自由缩放、8dp 磁吸与多屏位置救回**：支持拖动磁贴边缘/右下角自由拉伸高宽并自动吸附屏幕及相邻磁贴；拖拽或缩放后立即 `SaveNow()` 落盘，并提供 **「保存当前布局」**、导出/导入位置同步及 **「居中到当前屏幕 / 重置所有盒子到屏幕中央」** 防丢救回。
+- **免安装外部字体导入与便携自愈**：通过 DirectWrite `IDWriteFactory5` 校验并离线加载 `.ttf` / `.otf` 字体至 `data/fonts/`；优先使用可执行文件同级 `data/` 目录（位于桌面或无写权限时自动回退 `%LOCALAPPDATA%\flex-tile\data\`），500ms 防抖原子写盘并自动维护 `config.json.bak` 备份恢复。
 
 ---
 
@@ -24,6 +27,8 @@ flex-tile/
 ├── CMakeLists.txt
 ├── app.manifest                    # Per-Monitor DPI V2 清单
 ├── AGENTS.md                       # 架构与安全规范
+├── data/
+│   └── lang/                       # 外置三语词典 (zh-CN.json, en-US.json, es-ES.json)
 ├── resources/
 │   ├── app.ico                     # 专属多分辨率应用图标
 │   ├── app.rc / resource.h
@@ -38,7 +43,7 @@ flex-tile/
     ├── graphics/                   # GraphicsContext (D3D11/D2D1/DWrite5/DComp)
     ├── shell/                      # ShellHelper (OLE IDropTarget/启动), IconCache (异步图标缓存)
     ├── ui/                         # TileWindow, SettingsDialog, FontLoader
-    └── utils/                      # RaiiWrappers, PathUtils, Logger
+    └── utils/                      # RaiiWrappers, PathUtils, Logger, I18n
 ```
 
 ---

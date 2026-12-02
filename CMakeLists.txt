@@ -13,6 +13,7 @@ add_executable(flex-tile WIN32
     src/main.cpp
     src/utils/Logger.cpp
     src/utils/PathUtils.cpp
+    src/utils/I18n.cpp
     src/core/ConfigSchema.cpp
     src/core/ConfigManager.cpp
     src/core/MonitorManager.cpp

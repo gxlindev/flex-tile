@@ -4,6 +4,7 @@
 #include "resource.h"
 #include "shell/IconCache.h"
 #include "ui/FontLoader.h"
+#include "utils/I18n.h"
 #include "utils/Logger.h"
 #include "utils/PathUtils.h"
 
@@ -47,6 +48,7 @@ DesktopManager::~DesktopManager() {
 }
 
 bool DesktopManager::Initialize(ConfigLoadStatus loadStatus) {
+    I18n::Instance().Initialize(configManager_.GetDataDir(), configManager_.GetConfigCopy().global.language);
     taskbarCreatedMsg_ = ::RegisterWindowMessageW(L"TaskbarCreated");
 
     if (!CreateMessageWindow()) {
@@ -222,18 +224,18 @@ void DesktopManager::ShowTrayContextMenu() {
     if (!menu) return;
 
     AppConfig cfg = configManager_.GetConfigCopy();
-    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenSettings, L"管理磁贴设置...");
-    ::AppendMenuW(menu.get(), MF_STRING, kCmdSaveLayout, L"保存当前布局");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenSettings, Tr("tray.open_settings").c_str());
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdSaveLayout, Tr("tray.save_layout").c_str());
     ::AppendMenuW(menu.get(), MF_STRING, kCmdToggleTiles,
-                  tilesVisible_ ? L"隐藏所有磁贴" : L"显示所有磁贴");
-    ::AppendMenuW(menu.get(), MF_STRING, kCmdResetAllPositions, L"重置所有盒子到屏幕中央");
+                  tilesVisible_ ? Tr("tray.hide_tiles").c_str() : Tr("tray.show_tiles").c_str());
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdResetAllPositions, Tr("tray.reset_positions").c_str());
     ::AppendMenuW(menu.get(),
                   MF_STRING | (cfg.global.enableGlobalHotkey ? MF_CHECKED : MF_UNCHECKED),
                   kCmdToggleHotkey,
-                  (L"启用全局热键 (" + PathUtils::Utf8ToWide(cfg.global.hotkey) + L")").c_str());
+                  (Tr("tray.enable_hotkey") + L" (" + PathUtils::Utf8ToWide(cfg.global.hotkey) + L")").c_str());
     ::AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
-    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenDataDir, L"打开数据目录");
-    ::AppendMenuW(menu.get(), MF_STRING, kCmdExit, L"退出 flex-tile");
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdOpenDataDir, Tr("tray.open_data_dir").c_str());
+    ::AppendMenuW(menu.get(), MF_STRING, kCmdExit, Tr("tray.exit").c_str());
 
     POINT pt{};
     ::GetCursorPos(&pt);

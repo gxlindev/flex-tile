@@ -261,9 +261,9 @@ void TileWindow::GetExpandedSizeDp(int& outWidthDp, int& outHeightDp) const {
     } else if (config_.expandLayout == "honeycomb") {
         float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
         ComputeHoneycombLayoutBounds(minX, maxX, minY, maxY);
-        constexpr float kHexDragMargin = 76.0f;
-        outWidthDp = std::max(260, static_cast<int>(std::ceil((maxX - minX) + kHexRadiusDp * 2.0f + padL + padR + kHexDragMargin * 2.0f)));
-        outHeightDp = std::max(220, static_cast<int>(std::ceil((maxY - minY) + kHexRadiusDp * 2.0f + padT + padB + hdrH + hdrGap + kHexDragMargin * 2.0f)));
+        float dragMargin = isDraggingItem_ ? 76.0f : 0.0f;
+        outWidthDp = std::max(180, static_cast<int>(std::ceil((maxX - minX) + kHexRadiusDp * 2.0f + padL + padR + dragMargin * 2.0f)));
+        outHeightDp = std::max(140, static_cast<int>(std::ceil((maxY - minY) + kHexRadiusDp * 2.0f + padT + padB + hdrH + hdrGap + dragMargin * 2.0f)));
     } else {
         int rows = std::max(1, (itemCount + kColumns - 1) / kColumns);
         int visibleRows = std::min(rows, kMaxVisibleRows);
@@ -326,10 +326,39 @@ void TileWindow::ComputeExpandedBoundsPx(const RECT& collapsedPx, RECT& outExpan
     if (config_.expandLayout == "honeycomb") {
         float minX = 0.0f, maxX = 0.0f, minY = 0.0f, maxY = 0.0f;
         ComputeHoneycombLayoutBounds(minX, maxX, minY, maxY);
-        int cx = (collapsedPx.left + collapsedPx.right) / 2;
-        int cy = (collapsedPx.top + collapsedPx.bottom) / 2;
-        int x = std::clamp<int>(cx - expW_px / 2, rcWork.left + 8, std::max<int>(rcWork.left + 8, rcWork.right - expW_px - 8));
-        int y = std::clamp<int>(cy - expH_px / 2, rcWork.top + 8, std::max<int>(rcWork.top + 8, rcWork.bottom - expH_px - 8));
+        float dragMargin = isDraggingItem_ ? 76.0f : 0.0f;
+        int dragMarginPx = DpToPx(static_cast<int>(dragMargin));
+
+        int x = collapsedPx.left - dragMarginPx;
+        if (config_.expandDirection == "left" || (config_.expandDirection == "auto" && config_.contentAlign == "end")) {
+            int candX = collapsedPx.right - expW_px + dragMarginPx;
+            x = (candX >= rcWork.left) ? candX : (collapsedPx.left - dragMarginPx);
+        } else if (config_.expandDirection == "right") {
+            x = (collapsedPx.left + expW_px - dragMarginPx <= rcWork.right)
+                    ? (collapsedPx.left - dragMarginPx)
+                    : (collapsedPx.right - expW_px + dragMarginPx);
+        } else {
+            if (x + expW_px > rcWork.right) {
+                x = collapsedPx.right - expW_px + dragMarginPx;
+            }
+        }
+        x = std::clamp<int>(x, rcWork.left + 8, std::max<int>(rcWork.left + 8, rcWork.right - expW_px - 8));
+
+        int y = collapsedPx.top - dragMarginPx;
+        if (config_.expandDirection == "up") {
+            int candY = collapsedPx.bottom - expH_px + dragMarginPx;
+            y = (candY >= rcWork.top) ? candY : (collapsedPx.top - dragMarginPx);
+        } else if (config_.expandDirection == "down") {
+            y = (collapsedPx.top + expH_px - dragMarginPx <= rcWork.bottom)
+                    ? (collapsedPx.top - dragMarginPx)
+                    : (collapsedPx.bottom - expH_px + dragMarginPx);
+        } else {
+            if (y + expH_px > rcWork.bottom) {
+                y = collapsedPx.bottom - expH_px + dragMarginPx;
+            }
+        }
+        y = std::clamp<int>(y, rcWork.top + 8, std::max<int>(rcWork.top + 8, rcWork.bottom - expH_px - 8));
+
         outExpandedPx = RECT{x, y, x + expW_px, y + expH_px};
         float actualW = PxToDpFloat(expW_px);
         float actualH = PxToDpFloat(expH_px);
@@ -2091,7 +2120,7 @@ void TileWindow::StartAnimation(bool toExpanded) {
     animTo_ = toExpanded ? 1.0f : 0.0f;
     animStartTime_ = std::chrono::steady_clock::now();
 
-    if (globalConfig_.animDurationMs <= 0) {
+    if (globalConfig_.animDurationMs <= 0 || globalConfig_.animEasing == "none") {
         animProgress_ = animTo_;
         animating_ = false;
         ::KillTimer(hwnd_, kAnimTimerId);
@@ -2110,15 +2139,26 @@ void TileWindow::StartAnimation(bool toExpanded) {
 
 float TileWindow::ApplyEasing(float t) const {
     t = std::clamp(t, 0.0f, 1.0f);
+    if (globalConfig_.animEasing == "none") {
+        return 1.0f;
+    }
     if (globalConfig_.animEasing == "linear") {
         return t;
     }
-    if (globalConfig_.animEasing == "spring") {
-        const float c1 = 1.2f;
-        const float c3 = c1 + 1.0f;
+    if (globalConfig_.animEasing == "ease-in-out") {
+        if (t < 0.5f) {
+            return 4.0f * t * t * t;
+        }
+        float u = -2.0f * t + 2.0f;
+        return 1.0f - (u * u * u) * 0.5f;
+    }
+    if (globalConfig_.animEasing == "out-back" || globalConfig_.animEasing == "spring") {
+        constexpr float c1 = 1.35f;
+        constexpr float c3 = c1 + 1.0f;
         float u = t - 1.0f;
         return 1.0f + c3 * u * u * u + c1 * u * u;
     }
+    // Default: "ease-out" (渐慢刹车)
     float inv = 1.0f - t;
     return 1.0f - inv * inv * inv;
 }
@@ -2885,6 +2925,21 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             PxToDpFloat(std::max(::GetSystemMetrics(SM_CXDRAG), ::GetSystemMetrics(SM_CYDRAG))));
                         if (distDp >= dragThreshDp) {
                             isDraggingItem_ = true;
+                            if (config_.expandLayout == "honeycomb") {
+                                RECT prevExp = expandedRectPx_;
+                                ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
+                                int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
+                                int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
+                                int shiftX = prevExp.left - expandedRectPx_.left;
+                                int shiftY = prevExp.top - expandedRectPx_.top;
+                                pressedPointPx_.x += shiftX;
+                                pressedPointPx_.y += shiftY;
+                                clientX += shiftX;
+                                clientY += shiftY;
+                                dragCurrentPx_ = POINT{clientX, clientY};
+                                ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+                                ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+                            }
                         }
                     }
                     if (isDraggingItem_) {
@@ -3088,11 +3143,6 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             if (callbacks_.onBoxQuickUpdate) {
                                 callbacks_.onBoxQuickUpdate(config_);
                             }
-                            ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
-                            int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
-                            int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
-                            ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
-                            ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
                         }
                     } else if (fromDecoIdx >= 0 && fromDecoIdx < static_cast<int>(config_.decorativeHexes.size())) {
                         std::vector<HexCoord> resolved;
@@ -3116,13 +3166,22 @@ LRESULT TileWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                             if (callbacks_.onBoxQuickUpdate) {
                                 callbacks_.onBoxQuickUpdate(config_);
                             }
-                            ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
-                            int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
-                            int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
-                            ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
-                            ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
                         }
                     }
+                    ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
+                    int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
+                    int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
+                    ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+                    ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
+                    Render();
+                    return 0;
+                }
+                if (config_.expandLayout == "honeycomb") {
+                    ComputeExpandedBoundsPx(collapsedRectPx_, expandedRectPx_);
+                    int pw = std::max<int>(1, expandedRectPx_.right - expandedRectPx_.left);
+                    int ph = std::max<int>(1, expandedRectPx_.bottom - expandedRectPx_.top);
+                    ::SetWindowPos(hwnd_, nullptr, expandedRectPx_.left, expandedRectPx_.top, pw, ph, SWP_NOZORDER | SWP_NOACTIVATE);
+                    ResizeRenderTarget(static_cast<UINT>(pw), static_cast<UINT>(ph));
                     Render();
                     return 0;
                 }

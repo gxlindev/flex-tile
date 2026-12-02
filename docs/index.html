@@ -324,6 +324,20 @@
   .t-grid4 div { height: 50px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.1); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
   .exp-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.10); }
   .exp-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .exp-horiz { display: flex; gap: 8px; overflow-x: auto; padding: 6px 2px; }
+  .exp-horiz .exp-cell { min-width: 68px; }
+  .exp-vert { display: flex; flex-direction: column; gap: 6px; }
+  .exp-vert-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 9px; background: rgba(255,255,255,0.04); font-size: 12px; }
+  .exp-radial { position: relative; height: 150px; display: flex; align-items: center; justify-content: center; }
+  .exp-radial-hub { width: 42px; height: 42px; border-radius: 50%; background: rgba(59,130,246,0.22); border: 1px solid rgba(96,165,250,0.45); display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; }
+  .exp-radial-node { position: absolute; width: 42px; height: 42px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; border: 1px solid rgba(255,255,255,0.18); transition: transform 0.16s; }
+  .exp-radial-node:hover { transform: scale(1.18); }
+  .exp-honeycomb { display: flex; flex-direction: column; align-items: center; gap: 4px; padding-top: 4px; }
+  .hex-row { display: flex; gap: 6px; }
+  .hex-row.offset { margin-left: 34px; }
+  .hex-cell { width: 54px; height: 60px; clip-path: polygon(50% 0%, 96% 25%, 96% 75%, 50% 100%, 4% 75%, 4% 25%); display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; background: rgba(255,255,255,0.08); transition: transform 0.15s; }
+  .hex-cell:hover { transform: scale(1.06); }
+  .hex-cell.deco { background: rgba(255,255,255,0.03); border: 1px dashed rgba(148,163,184,0.35); color: rgba(148,163,184,0.65); font-weight: 500; }
   .exp-cell { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 4px; border-radius: 10px; background: rgba(255,255,255,0.04); font-size: 11px; }
   .exp-ico { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font-weight: 700; }
 
@@ -483,8 +497,8 @@
   </section>
 
   <section id="playground">
-    <h2 class="section-title">交互式形态与材质预览</h2>
-    <p class="section-sub">点击切换 4 种收起形态与 3 种材质，点击右侧磁贴可模拟展开 4 列网格面板。</p>
+    <h2 class="section-title">交互式形态、材质与展开布局预览</h2>
+    <p class="section-sub">点击切换 4 种收起形态、3 种材质与 5 种展开布局（含轮盘与稀疏锁定蜂窝），点击右侧磁贴模拟展开/收起。</p>
     <div class="playground">
       <div class="pg-controls">
         <div class="ctrl-group">
@@ -497,6 +511,16 @@
           </div>
         </div>
         <div class="ctrl-group">
+          <label>展开布局 (Expanded Layout)</label>
+          <div class="seg-bar" id="layout-bar">
+            <button class="seg-btn active" data-layout="grid">网格</button>
+            <button class="seg-btn" data-layout="horizontal">横向</button>
+            <button class="seg-btn" data-layout="vertical">列表</button>
+            <button class="seg-btn" data-layout="radial">轮盘</button>
+            <button class="seg-btn" data-layout="honeycomb">蜂窝</button>
+          </div>
+        </div>
+        <div class="ctrl-group">
           <label>卡片材质 (Material)</label>
           <div class="seg-bar" id="mat-bar">
             <button class="seg-btn active" data-mat="glass">glass 磨砂</button>
@@ -505,11 +529,11 @@
           </div>
         </div>
         <div class="pg-note" id="pg-desc">
-          <b>细长横线 (line)：</b>默认 230×42 dp 胶囊条，支持直接拖入文件/快捷方式，点击展开 4 列网格。
+          <b>细长横线 (line)：</b>默认 230×42 dp 胶囊条，支持直接拖入文件/快捷方式，点击展开指定布局。
         </div>
       </div>
       <div class="pg-stage" id="pg-stage">
-        <span class="stage-badge" id="stage-badge">shape: line | material: glass | collapsed</span>
+        <span class="stage-badge" id="stage-badge">shape: line | layout: grid | material: glass | collapsed</span>
         <div class="demo-tile shape-line mat-glass" id="demo-tile"></div>
       </div>
     </div>
@@ -517,22 +541,22 @@
 
   <section id="features">
     <h2 class="section-title">六大核心架构特性</h2>
-    <p class="section-sub">严格遵循原生安全红线，兼顾视觉质感、系统兼容性与数据可靠性。</p>
+    <p class="section-sub">严格遵循原生安全红线，兼顾视觉质感、高自由度排版与三语便携体验。</p>
     <div class="features-grid">
       <div class="feature-card">
-        <span class="feature-tag">内存纯净</span>
-        <h3>按需创建后台设置面板</h3>
-        <p>平时桌面仅存在轻量磁贴窗口；右键或托盘唤起 Direct2D 深色设置面板，关闭即 <code>DestroyWindow</code> 彻底释放控件与渲染资源。</p>
+        <span class="feature-tag">五大展开布局</span>
+        <h3>轮盘双环 &amp; 稀疏锁定蜂窝</h3>
+        <p>支持 <code>grid</code>、<code>horizontal</code>、<code>vertical</code>、<code>radial</code>（悬停 1.18× 弹出避让）与 <code>honeycomb</code>（坐标锁定点对点拖拽、装饰空蜂窝与就近锚定展开）。</p>
       </div>
       <div class="feature-card">
-        <span class="feature-tag">灵活排版</span>
-        <h3>自由拖拽缩放与 8dp 磁吸</h3>
-        <p>支持在设置中调节宽高或直接在桌面边缘/右下角拖拽拉伸；移动磁贴接近屏幕工作区边缘或其他磁贴 8dp 内自动磁吸对齐。</p>
+        <span class="feature-tag">模块化设置</span>
+        <h3>Blender 风格面板 &amp; 类 CSS 盒模型</h3>
+        <p>按需创建、关闭即 <code>DestroyWindow</code>；支持精简/进阶双模式、6 面板折叠与跨列拖拽、四向 <code>padding</code> 微调及 5 档纯数学中文缓动曲线。</p>
       </div>
       <div class="feature-card">
-        <span class="feature-tag">离线字体</span>
-        <h3>DirectWrite 免安装导入字体</h3>
-        <p>支持导入本地 <code>.ttf</code> / <code>.otf</code> 字体，先经 <code>IDWriteFactory5</code> 校验合法性再复制至 <code>data/fonts/</code>，不污染系统字体库。</p>
+        <span class="feature-tag">多语言与字体</span>
+        <h3>三语外置词典 &amp; 免安装字体</h3>
+        <p><code>data/lang/</code> 内置中/英/西三语 JSON 词典，设置页一键无重启切换并带 DirectWrite 省略号防溢出；<code>IDWriteFactory5</code> 离线加载本地 <code>.ttf</code> / <code>.otf</code>。</p>
       </div>
       <div class="feature-card">
         <span class="feature-tag">数据安全</span>
@@ -541,13 +565,13 @@
       </div>
       <div class="feature-card">
         <span class="feature-tag">系统友好</span>
-        <h3>零进程注入与零全局钩子</h3>
-        <p>不使用 <code>SetParent</code> 挂载桌面树，不注入 <code>explorer.exe</code>，不安装全局键鼠钩子，对安全软件友好且稳健适配 Win11 更新。</p>
+        <h3>零进程注入与多屏位置救回</h3>
+        <p>不使用 <code>SetParent</code> 挂载桌面树或全局钩子；拖拽缩放即时 <code>SaveNow()</code> 落盘，支持手动「保存当前布局」与「居中到当前屏幕」防丢救回。</p>
       </div>
       <div class="feature-card">
         <span class="feature-tag">容灾自愈</span>
         <h3>绿色便携与双分支原子写盘</h3>
-        <p>优先使用同级 <code>data/</code> 目录，无权限自动回退 <code>%LOCALAPPDATA%\flex-tile\data\</code>；500ms 防抖写入 <code>config.json</code> 并自动维护 <code>.bak</code> 备份恢复。</p>
+        <p>优先使用可执行文件同级 <code>data/</code> 目录（桌面或无权限自动回退 <code>%LOCALAPPDATA%\flex-tile\data\</code>）；500ms 防抖写入 <code>config.json</code> 并自动维护 <code>.bak</code> 恢复。</p>
       </div>
     </div>
   </section>
@@ -581,6 +605,7 @@ cmake --build build --config Release</pre>
 <script>
   (function () {
     let shape = 'line';
+    let layout = 'grid';
     let mat = 'glass';
     let expanded = false;
 
@@ -589,29 +614,77 @@ cmake --build build --config Release</pre>
     const desc = document.getElementById('pg-desc');
 
     const shapeNotes = {
-      'line': '<b>细长横线 (line)：</b>默认 230×42 dp 胶囊条，极简低占用，点击展开 4 列网格。',
+      'line': '<b>细长横线 (line)：</b>默认 230×42 dp 胶囊条，极简低占用，点击可展开下方 5 种自定义布局。',
       '1x1': '<b>1×1 迷你方盒：</b>84×84 dp 单图标大小，内置 2×2 缩略图标预览。',
       '2x1': '<b>2×1 横向双格：</b>186×78 dp，左侧标题点击展开，右侧 2 个快捷图标点击直接启动不抢焦点。',
       '2x2': '<b>2×2 标准方盒：</b>164×164 dp，直接展示 4 个常用项目图标与网格边框。'
     };
 
+    const layoutNotes = {
+      'grid': '<b>网格布局 (grid)：</b>多列图标矩阵，支持 6dp 拖拽间隙插入重排与类 CSS 四向内边距调节。',
+      'horizontal': '<b>横向队列 (horizontal)：</b>单行水平展开并支持横向滚动与左右对齐切换。',
+      'vertical': '<b>纵向列表 (vertical)：</b>紧凑图标 + 完整名称列表，适合文档与工程目录检索。',
+      'radial': '<b>轮盘布局 (radial)：</b>动态计算半径与双环分布，悬停节点 1.18× 弹出并轻微避让邻近图标。',
+      'honeycomb': '<b>蜂窝布局 (honeycomb)：</b>稀疏坐标锁定，支持空洞保留、装饰空六边形与就近锚定展开。'
+    };
+
+    function renderExpandedBody() {
+      if (layout === 'horizontal') {
+        return '<div class="exp-horiz">' +
+          '<div class="exp-cell"><div class="exp-ico" style="background:#2563EB;">Code</div><span>VS Code</span></div>' +
+          '<div class="exp-cell"><div class="exp-ico" style="background:#059669;">WT</div><span>Terminal</span></div>' +
+          '<div class="exp-cell"><div class="exp-ico" style="background:#7C3AED;">Git</div><span>Git Bash</span></div>' +
+          '<div class="exp-cell"><div class="exp-ico" style="background:#D97706;">Doc</div><span>Docs</span></div>' +
+        '</div>';
+      }
+      if (layout === 'vertical') {
+        return '<div class="exp-vert">' +
+          '<div class="exp-vert-row"><div class="exp-ico" style="width:24px;height:24px;font-size:10px;background:#2563EB;">Code</div><span>Visual Studio Code</span></div>' +
+          '<div class="exp-vert-row"><div class="exp-ico" style="width:24px;height:24px;font-size:10px;background:#059669;">WT</div><span>Windows Terminal</span></div>' +
+          '<div class="exp-vert-row"><div class="exp-ico" style="width:24px;height:24px;font-size:10px;background:#7C3AED;">Git</div><span>Git Bash</span></div>' +
+        '</div>';
+      }
+      if (layout === 'radial') {
+        return '<div class="exp-radial">' +
+          '<div class="exp-radial-hub">Hub</div>' +
+          '<div class="exp-radial-node" style="background:#2563EB;transform:translate(0,-52px);">Code</div>' +
+          '<div class="exp-radial-node" style="background:#059669;transform:translate(54px,0);">WT</div>' +
+          '<div class="exp-radial-node" style="background:#7C3AED;transform:translate(0,52px);">Git</div>' +
+          '<div class="exp-radial-node" style="background:#D97706;transform:translate(-54px,0);">Doc</div>' +
+        '</div>';
+      }
+      if (layout === 'honeycomb') {
+        return '<div class="exp-honeycomb">' +
+          '<div class="hex-row">' +
+            '<div class="hex-cell" style="background:rgba(37,99,235,0.45);">Code</div>' +
+            '<div class="hex-cell" style="background:rgba(5,150,105,0.45);">WT</div>' +
+            '<div class="hex-cell deco">空蜂窝</div>' +
+          '</div>' +
+          '<div class="hex-row offset">' +
+            '<div class="hex-cell" style="background:rgba(124,58,237,0.45);">Git</div>' +
+            '<div class="hex-cell" style="background:rgba(217,119,6,0.45);">Doc</div>' +
+          '</div>' +
+        '</div>';
+      }
+      return '<div class="exp-grid">' +
+        '<div class="exp-cell"><div class="exp-ico" style="background:#2563EB;">Code</div><span>VS Code</span></div>' +
+        '<div class="exp-cell"><div class="exp-ico" style="background:#059669;">WT</div><span>Terminal</span></div>' +
+        '<div class="exp-cell"><div class="exp-ico" style="background:#7C3AED;">Git</div><span>Git Bash</span></div>' +
+        '<div class="exp-cell"><div class="exp-ico" style="background:#D97706;">Doc</div><span>Docs</span></div>' +
+      '</div>';
+    }
+
     function renderTile() {
       tile.className = 'demo-tile shape-' + shape + ' mat-' + mat + (expanded ? ' expanded' : '');
-      badge.textContent = 'shape: ' + shape + ' | material: ' + mat + ' | ' + (expanded ? 'expanded (click to collapse)' : 'collapsed (click to expand)');
-      desc.innerHTML = shapeNotes[shape];
+      badge.textContent = 'shape: ' + shape + ' | layout: ' + layout + ' | material: ' + mat + ' | ' + (expanded ? 'expanded (click to collapse)' : 'collapsed (click to expand)');
+      desc.innerHTML = expanded ? layoutNotes[layout] : shapeNotes[shape];
 
       if (expanded) {
         tile.innerHTML =
           '<div class="exp-head">' +
             '<div class="t-row"><span class="t-dot"></span><span>开发与工程工具</span></div>' +
             '<span style="font-size:12px;color:#94A3B8;">✕</span>' +
-          '</div>' +
-          '<div class="exp-grid">' +
-            '<div class="exp-cell"><div class="exp-ico" style="background:#2563EB;">Code</div><span>VS Code</span></div>' +
-            '<div class="exp-cell"><div class="exp-ico" style="background:#059669;">WT</div><span>Terminal</span></div>' +
-            '<div class="exp-cell"><div class="exp-ico" style="background:#7C3AED;">Git</div><span>Git Bash</span></div>' +
-            '<div class="exp-cell"><div class="exp-ico" style="background:#D97706;">Doc</div><span>Docs</span></div>' +
-          '</div>';
+          '</div>' + renderExpandedBody();
         return;
       }
 
@@ -652,6 +725,16 @@ cmake --build build --config Release</pre>
         btn.classList.add('active');
         shape = btn.getAttribute('data-shape');
         expanded = false;
+        renderTile();
+      });
+    });
+
+    document.querySelectorAll('#layout-bar .seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('#layout-bar .seg-btn').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        layout = btn.getAttribute('data-layout');
+        expanded = true;
         renderTile();
       });
     });

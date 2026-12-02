@@ -74,10 +74,11 @@ struct GlobalConfig {
     std::string hotkey = "Ctrl+Alt+T";
     std::string triggerMode = "click";   // "click" or "hover"
     int animDurationMs = 260;
-    std::string animEasing = "easeOut";  // "easeOut", "spring", "linear"
+    std::string animEasing = "ease-out"; // "ease-out", "ease-in-out", "out-back", "linear", "none"
     int hoverDelayMs = 220;
     bool lockPosition = false;
     bool advancedSettingsMode = false;
+    std::string language = "zh-CN"; // "zh-CN", "en-US", "es-ES"
     std::vector<int> panelLeftOrder = {1, 2, 6};
     std::vector<int> panelRightOrder = {3, 4, 5};
     std::vector<int> panelCollapsedIds;
