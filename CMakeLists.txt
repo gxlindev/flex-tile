@@ -17,6 +17,7 @@ add_executable(flex-tile WIN32
     src/utils/I18n.cpp
     src/core/ConfigSchema.cpp
     src/core/ConfigManager.cpp
+    src/core/CrashHandler.cpp
     src/core/MonitorManager.cpp
     src/core/DesktopManager.cpp
     src/graphics/GraphicsContext.cpp
@@ -48,6 +49,10 @@ if(MSVC)
         /W4
         /EHsc
         /permissive-
+        $<$<CONFIG:Release>:/Zi>
+    )
+    target_link_options(flex-tile PRIVATE
+        $<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF>
     )
     set_target_properties(flex-tile PROPERTIES
         VS_DPI_AWARE "PerMonitor"
@@ -61,6 +66,7 @@ target_link_libraries(flex-tile PRIVATE
     dwrite
     dcomp
     dwmapi
+    dbghelp
     shell32
     shlwapi
     ole32

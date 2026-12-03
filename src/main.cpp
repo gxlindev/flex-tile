@@ -1,4 +1,5 @@
 #include "core/ConfigManager.h"
+#include "core/CrashHandler.h"
 #include "core/DesktopManager.h"
 #include "graphics/GraphicsContext.h"
 #include "utils/Logger.h"
@@ -16,6 +17,8 @@ constexpr wchar_t kMsgWindowClass[] = L"flextile_MessageWindow";
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pCmdLine*/, int /*nCmdShow*/) {
+    flextile::CrashHandler::Install();
+
     UINT activateMsg = ::RegisterWindowMessageW(kActivateInstanceMsg);
 
     flextile::UniqueHandle instanceMutex(::CreateMutexW(nullptr, FALSE, kSingleInstanceMutex));
@@ -44,6 +47,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, PWSTR /*pC
             ::OleUninitialize();
             return 1;
         }
+        flextile::CrashHandler::SetDataDirectory(configManager.GetDataDir());
 
         flextile::Logger::Info(L"flex-tile M1 starting...");
 

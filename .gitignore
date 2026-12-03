@@ -18,6 +18,7 @@ data/
 *.corrupt
 *backup*.json
 
-# Release distribution artifacts
+# Release distribution & symbol archives
 release_dist/
+symbols_archive/
 flex-tile-*.zip
